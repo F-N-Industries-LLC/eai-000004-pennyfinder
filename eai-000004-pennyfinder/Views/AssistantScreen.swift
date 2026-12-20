@@ -84,6 +84,7 @@ struct AssistantScreen: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Ask AI")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: DetailItem.self) { item in
@@ -177,8 +178,8 @@ struct AssistantScreen: View {
 
     private var ask: some View {
         Section {
-            TextField("A kind of item, a brand, or anything else", text: $text, axis: .vertical)
-                .lineLimit(1...3)
+            // One line, so the keyboard's Return key sends the request.
+            TextField("A kind of item, a brand, or anything else", text: $text)
                 .focused($typing)
                 .submitLabel(.send)
                 .onSubmit(send)
