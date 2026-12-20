@@ -516,7 +516,7 @@ final class ShoppingAssistant {
         guard !found.isEmpty else {
             return (nil, "Nothing the app holds for this store has a signal yet. Refresh the lists in the Deals tab, or track an item and scan its shelf tag.")
         }
-        let items = found.enumerated().map { offset, entry in
+        let items = found.map { entry in
             let place = catalog.place(of: entry)
             let action: String = if entry.inStock == false {
                 "The store's page shows none on hand. Look anyway"
@@ -527,15 +527,21 @@ final class ShoppingAssistant {
             } else {
                 "Ask an employee where it is"
             }
-            let priority: AssistantChecklist.Priority = entry.strength.tier >= .strong ? .first : (offset < 6 ? .then : .ifTime)
+            // By the item's own strength, so an item is in the same group whatever was asked.
+            let priority: AssistantChecklist.Priority = entry.strength.tier >= .strong ? .first : (entry.strength.tier >= .fair ? .then : .ifTime)
             // The row's own signal meter says why. There is no sentence to add to it.
             return item(entry, catalog: catalog, reason: "", action: action, priority: priority)
         }
         let place = catalog.store.map { $0.title } ?? catalog.retailer.displayName
-        let subject = words.isEmpty || widened ? "Strongest signals" : request
-        let summary = widened
-            ? "Nothing matching “\(request)” has a signal at this store, so these are its strongest items overall."
-            : "The \(items.count) item\(items.count == 1 ? "" : "s") with the strongest signals\(words.isEmpty ? "" : " matching “\(request)”") at \(place)."
+        let subject = words.isEmpty || widened ? "Top items to check" : request
+        let matching = words.isEmpty ? "" : " matching “\(request)”"
+        let summary: String = if widened {
+            "Nothing matching “\(request)” has a signal at this store, so \(items.count == 1 ? "this is its one item with a signal" : "these are its strongest items overall")."
+        } else if items.count == 1 {
+            "The one item with a signal\(matching) at \(place)."
+        } else {
+            "The \(items.count) items with the strongest signals\(matching) at \(place)."
+        }
         return (AssistantChecklist(
             title: subject.prefix(1).uppercased() + subject.dropFirst(),
             summary: summary, request: request, retailer: catalog.retailer, store: catalog.store,

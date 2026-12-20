@@ -4,6 +4,8 @@ import SwiftUI
 /// whether it may read pages at the store. Shown in the Stores tab and from the assistant.
 struct AssistantSettingsSection: View {
     @Environment(AppModel.self) private var model
+    /// Shown in the sheet the assistant opens, which has its own title and is the way in.
+    var inOwnSheet = false
     @AppStorage(AssistantModelChoice.settingKey) private var modelChoice = AssistantModelChoice.standard.rawValue
     @AppStorage(ShoppingAssistant.liveChecksKey) private var liveChecks = true
     /// The saved key with all but its end hidden. The key itself is never held in a view.
@@ -72,18 +74,20 @@ struct AssistantSettingsSection: View {
                     Label("Create a key in the Claude Console", systemImage: "arrow.up.right.square")
                 }
             }
-            Picker("Model", selection: $modelChoice) {
-                ForEach(AssistantModelChoice.allCases) { option in
-                    Text("\(option.name) · \(option.note)").tag(option.rawValue)
-                }
+            // Not a `Picker`: its row showed the name and the note together, which broke
+            // across two lines ("Claude Opus 5.5 ·" / "Recommended").
+            NavigationLink {
+                AssistantModelList(selection: $modelChoice)
+            } label: {
+                LabeledContent("Model", value: choice.name)
             }
-            .pickerStyle(.navigationLink)
             Toggle("Let it check items at the store", isOn: $liveChecks)
         } header: {
-            Text("AI assistant")
+            // The sheet's own title already says "AI assistant".
+            if !inOwnSheet { Text("AI assistant") }
         } footer: {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Ask for a kind of item, or for the best things to check, and get a list to walk the store with. Open it from the Deals tab.")
+                Text("Ask for a kind of item, or for the best things to check, and get a list to walk the store with.\(inOwnSheet ? "" : " Open it from the Deals tab.")")
                 Text(Self.disclosure)
                 Text("With the switch on, the assistant may open up to \(ShoppingAssistant.liveCheckLimit) item pages per request at your store, one at a time, the same way the app checks items itself.")
             }
@@ -145,6 +149,50 @@ struct AssistantSettingsSection: View {
     }
 }
 
+/// The models to choose from, each with a line on what it is for.
+private struct AssistantModelList: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var selection: String
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(AssistantModelChoice.allCases) { option in
+                    Button {
+                        selection = option.rawValue
+                        dismiss()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(option.name)
+                                    .foregroundStyle(.primary)
+                                Text(option.note)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            if option.rawValue == selection {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.tint)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(option.rawValue == selection ? .isSelected : [])
+                }
+            } footer: {
+                Text("Anthropic bills your account for what the model you pick uses.")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Model")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 /// The assistant's settings on their own, for opening from the assistant.
 struct AssistantSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -152,7 +200,7 @@ struct AssistantSettingsSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                AssistantSettingsSection()
+                AssistantSettingsSection(inOwnSheet: true)
             }
             .listStyle(.insetGrouped)
             .navigationTitle("AI assistant")

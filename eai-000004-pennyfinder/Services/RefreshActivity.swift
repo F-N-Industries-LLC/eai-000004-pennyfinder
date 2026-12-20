@@ -331,7 +331,7 @@ final class RefreshActivity {
 
     #if DEBUG
     /// A run part-way through, for screenshots (`PF_REFRESH_SAMPLE`). Nothing is read.
-    func showSample(store: Store?, retailer: Retailer, finished done: Bool, items: [(id: String, title: String)]) {
+    func showSample(store: Store?, retailer: Retailer, finished done: Bool, items: [(id: String, title: String, summary: String)]) {
         let token = begin(store: store, retailer: retailer, userAsked: true, plan: [.deals, .clearance, .leads, .tracked, .radar])
         start(.deals)
         finish(.deals, note: "48 items")
@@ -343,7 +343,7 @@ final class RefreshActivity {
         for (offset, item) in items.enumerated() {
             itemStarted(.tracked, itemID: item.id, title: item.title, done: offset, total: items.count, store: store, userAsked: true)
             if offset < items.count - 1 || done {
-                itemFinished(.tracked, itemID: item.id, outcome: offset == 1 ? .failed("Page not found") : .read("$8.74 · 3 here · Aisle 32, Bay 004"))
+                itemFinished(.tracked, itemID: item.id, outcome: offset == 1 ? .failed("Page not found") : .read(item.summary))
             }
         }
         if done {

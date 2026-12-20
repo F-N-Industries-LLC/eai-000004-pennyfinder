@@ -89,7 +89,7 @@ struct RootView: View {
                 if let state = ProcessInfo.processInfo.environment["PF_REFRESH_SAMPLE"] {
                     let retailer = model.activeRetailer
                     let items = model.watchlist.filter { $0.retailer == retailer }.prefix(4)
-                        .map { (id: $0.id, title: $0.snapshot?.title ?? $0.title) }
+                        .map { (id: $0.id, title: $0.snapshot?.title ?? $0.title, summary: $0.snapshot.map(AppModel.checkSummary) ?? "no price shown") }
                     model.activity.showSample(store: model.selected[retailer], retailer: retailer, finished: state == "done", items: Array(items))
                 }
                 #endif
@@ -146,21 +146,57 @@ struct RootView: View {
 
 /// The marker shown on every tab while sample data is on: a small label just above the tab
 /// bar. (At the top it would sit over a screen's title once the list is scrolled.)
+///
+/// A phone on its side has no height to give it: there the label above the tab bar sat across
+/// the middle of both panes, over the text. So in a short window the marker is a small one in
+/// the bottom corner, level with the tab bar, and takes no room from the page.
 private struct SampleDataMarker: ViewModifier {
     var showing: Bool
+    @Environment(\.verticalSizeClass) private var heightClass
+
+    /// The label's height as laid out, for the pages under it (`bottomMarkerHeight`).
+    @State private var labelHeight: CGFloat = 0
+
+    private var isShort: Bool { heightClass == .compact }
 
     func body(content: Content) -> some View {
-        content.safeAreaInset(edge: .bottom, spacing: 0) {
-            if showing {
-                Label("Sample data. These items are invented.", systemImage: "flask")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(.regularMaterial, in: .capsule)
-                    .padding(.bottom, 6)
-                    .accessibilityAddTraits(.isStaticText)
+        // One chain for both shapes, so turning the phone does not rebuild the tab under it.
+        content
+            .environment(\.bottomMarkerHeight, showing && !isShort ? labelHeight : 0)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if showing, !isShort {
+                    Label("Sample data. These items are invented.", systemImage: "flask")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(.regularMaterial, in: .capsule)
+                        .padding(.bottom, 6)
+                        .accessibilityAddTraits(.isStaticText)
+                        .onGeometryChange(for: CGFloat.self) { proxy in
+                            proxy.size.height.rounded(.up)
+                        } action: { height in
+                            labelHeight = height
+                        }
+                }
             }
-        }
+            .overlay(alignment: .bottomLeading) {
+                if showing, isShort {
+                    Label("Sample data", systemImage: "flask")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(.regularMaterial, in: .capsule)
+                        // The corner has room for this much and no more.
+                        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                        .padding(.leading, 10)
+                        .padding(.bottom, 3)
+                        .ignoresSafeArea(.container, edges: .bottom)
+                        .allowsHitTesting(false)
+                        .accessibilityLabel("Sample data. These items are invented.")
+                        .accessibilityAddTraits(.isStaticText)
+                }
+            }
     }
 }

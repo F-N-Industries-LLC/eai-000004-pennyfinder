@@ -179,7 +179,7 @@ struct AssistantScreen: View {
     private var ask: some View {
         Section {
             // One line, so the keyboard's Return key sends the request.
-            TextField("A kind of item, a brand, or anything else", text: $text)
+            TextField("A kind of item or a brand", text: $text)
                 .focused($typing)
                 .submitLabel(.send)
                 .onSubmit(send)
@@ -192,7 +192,6 @@ struct AssistantScreen: View {
                         }
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.capsule)
-                        .controlSize(.small)
                     }
                 }
                 .padding(.vertical, 2)
@@ -200,8 +199,16 @@ struct AssistantScreen: View {
             .scrollIndicators(.hidden)
             .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 0))
             Button(action: send) {
-                Label(usesClaude ? "Ask Claude" : "Make my list", systemImage: usesClaude ? "sparkles" : "list.bullet.clipboard")
-                    .frame(maxWidth: .infinity)
+                // Not a `Label`: in a list row its icon takes the list's own column and the
+                // tint, which left the words off centre and the icon green on the green fill.
+                HStack(spacing: 7) {
+                    Image(systemName: usesClaude ? "sparkles" : "list.bullet.clipboard")
+                        .accessibilityHidden(true)
+                    Text(usesClaude ? "Ask Claude" : "Make my list")
+                }
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .tint(.appFill)
@@ -397,11 +404,14 @@ private struct AssistantItemRow: View {
     private var snapshot: ProductSnapshot? { item.entry.snapshot }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: 0) {
             Button(action: toggle) {
                 Image(systemName: isTicked ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
                     .foregroundStyle(isTicked ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    // The circle is drawn where it was; the area that takes the tap is 44 high.
+                    .frame(width: 38, height: 44, alignment: .topLeading)
+                    .contentShape(.rect)
             }
             // Its own tap, apart from the row's, which opens the item.
             .buttonStyle(.borderless)
@@ -464,14 +474,14 @@ private struct AssistantItemRow: View {
             if let off = snapshot.percentOff { parts.append("\(off)% off") }
         }
         if let stock = snapshot.stock {
-            parts.append(stock == 0 ? "0 on hand" : "\(stock) on hand")
+            parts.append(stock == 0 ? "0 on hand" : "\(stock) here")
         } else if let note = snapshot.stockNote?.nilIfBlank {
             parts.append(note)
         }
         if item.checkedLive {
             parts.append("checked just now")
         } else {
-            parts.append("read \(AssistantText.ago(snapshot.fetchedAt))")
+            parts.append("read \(snapshot.fetchedAt.agoText)")
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }

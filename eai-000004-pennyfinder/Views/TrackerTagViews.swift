@@ -129,14 +129,15 @@ struct TrackerTagRow: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(numberLine)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("Scanned \(reading.capturedAt.agoText)")
-                        .fixedSize(horizontal: false, vertical: true)
+                if let number = ItemNumberChip.number(sku: reading.sku, upc: reading.upc, pageID: nil) {
+                    // The same chip the Tracking and Scans rows carry, so the number to hold
+                    // against the shelf reads the same in all three lists.
+                    ItemNumberChip(kind: number.kind, retailer: reading.retailer, digits: number.digits)
                 }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                Text(Self.sourceLine(reading))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
@@ -274,15 +275,11 @@ struct TrackerTagRow: View {
         return parts.map { $0.replacing(" ", with: "\u{00A0}") }.joined(separator: " · ")
     }
 
-    private var numberLine: String {
+    /// "Home Depot · scanned 2 hours ago", and that no number was read when none was.
+    static func sourceLine(_ reading: TagReading) -> String {
         var parts = [reading.retailer.shortName]
-        if let sku = reading.sku {
-            parts.append("\(reading.retailer == .homeDepot ? "SKU" : "Item #") \(TrackerText.sku(sku, retailer: reading.retailer))")
-        } else if let upc = reading.upc {
-            parts.append("UPC \(upc)")
-        } else {
-            parts.append("number not read")
-        }
+        if reading.sku?.nilIfBlank == nil, reading.upc?.nilIfBlank == nil { parts.append("number not read") }
+        parts.append("scanned\u{00A0}\(reading.capturedAt.agoText.replacing(" ", with: "\u{00A0}"))")
         return parts.joined(separator: " · ")
     }
 }

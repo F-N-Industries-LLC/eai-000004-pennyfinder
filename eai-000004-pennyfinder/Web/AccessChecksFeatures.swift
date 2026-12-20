@@ -240,7 +240,8 @@ extension AccessChecks {
         reset()
         let model = makeModel("progress1")
         let activity = model.activity
-        let items = [(id: "a", title: "First item"), (id: "b", title: "Second item"), (id: "c", title: "Third item")]
+        let items = ["a": "First item", "b": "Second item", "c": "Third item"].sorted { $0.key < $1.key }
+            .map { (id: $0.key, title: $0.value, summary: "$8.74 · 3 here · Aisle 32, Bay 004") }
         check("nothing running: no card", "running \(activity.isRunning), summary \(activity.summary ?? "none")", "running false, summary none")
         activity.showSample(store: hdA, retailer: .homeDepot, finished: false, items: items)
         check("part-way through: the item being checked is named, and the ones before it are listed with what they showed",

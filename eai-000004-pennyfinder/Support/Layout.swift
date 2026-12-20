@@ -50,6 +50,12 @@ struct LayoutContext: Equatable {
 
 extension EnvironmentValues {
     @Entry var layoutContext = LayoutContext()
+
+    /// The height the sample-data label takes above the tab bar, or zero when it is not
+    /// there. A navigation stack does not pass that inset on to its pages (measured: their
+    /// bottom safe area is the tab bar's alone), so a page that fills its height or ends in
+    /// text takes this off itself. Without it the last line sat under the label.
+    @Entry var bottomMarkerHeight: CGFloat = 0
 }
 
 /// Two panes on a wide or unfolded screen; just the primary pane otherwise.
@@ -189,7 +195,9 @@ extension PennyVerdict.Level {
 extension Date {
     /// "5 min ago"-style text for list footers.
     var agoText: String {
-        formatted(.relative(presentation: .named))
+        // Under a minute the formatter says "now" ("Refreshed now") or counts seconds.
+        if abs(timeIntervalSinceNow) < 60 { return "just now" }
+        return formatted(.relative(presentation: .named))
     }
 }
 

@@ -36,6 +36,7 @@ struct PennyVerdict: Hashable, Sendable {
     /// "2¢ PRICE" at Lowe's (which has no penny program), "PENNY RECORD" for a third party's
     /// record of a bottom price (on its own, or matched to a page that shows another price),
     /// "IN-STORE CLEARANCE" when only the online price is shown,
+    /// "NO PRICE SHOWN" when the page gave no price at all,
     /// "CLEARANCE NEARBY" for an item the site does not mark as clearance at this store.
     /// Nil means the level's label stands.
     var title: String? = nil
@@ -263,6 +264,9 @@ enum PennyAnalyzer {
         if title == nil {
             if snapshot.clearanceElsewhere, level == .regular {
                 title = "CLEARANCE NEARBY"
+            } else if level == .regular, snapshot.priceCents == nil {
+                // No price was read: "regular price" would say more than is known.
+                title = "NO PRICE SHOWN"
             } else if snapshot.clearancePriceHidden, level == .clearance {
                 // Marked clearance, but the depth of the cut is not shown.
                 title = "IN-STORE CLEARANCE"

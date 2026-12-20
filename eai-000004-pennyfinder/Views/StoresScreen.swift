@@ -46,17 +46,6 @@ struct StoresScreen: View {
                 .sheet(item: $browser) { site in
                     BrowserSheet(site: site)
                 }
-                .confirmationDialog("Clear site data?", isPresented: $confirmingClear, titleVisibility: .visible) {
-                    Button("Clear site data", role: .destructive) {
-                        Task {
-                            await model.clearSiteData()
-                            siteDataCleared = true
-                        }
-                    }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text("This removes the cookies and stored data that Home Depot, Lowe's and PennyCentral keep in CentSeeker's browser, including a sign-in if you made one there. Your tracked items, tags and results are not touched.")
-                }
                 .alert(
                     switching.map { "You're at \($0.here.title)" } ?? "",
                     isPresented: Binding(get: { switching != nil }, set: { if !$0 { switching = nil } }),
@@ -199,7 +188,8 @@ struct StoresScreen: View {
                 .font(.footnote)
             }
         } header: {
-            Text(retailer.displayName)
+            // "Home Depot", as every other screen says it.
+            Text(retailer.shortName)
         }
     }
 
@@ -238,9 +228,18 @@ struct StoresScreen: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(store.title)
                         .font(.subheadline.weight(chosen ? .semibold : .regular))
-                    Text(store.addressLine)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    // On one line where it fits. Where it does not (the row that also carries
+                    // "You're here" and the tick), the street and the town take a line each.
+                    ViewThatFits(in: .horizontal) {
+                        Text(store.addressLine)
+                            .lineLimit(1)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(store.street)
+                            Text(store.townLine)
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
                 if model.atStore?.id == store.id {
@@ -310,6 +309,19 @@ struct StoresScreen: View {
             Button("Clear site data", systemImage: "trash", role: .destructive) {
                 confirmingClear = true
             }
+            // On the button, not the list: where it can be a popover it then points at the
+            // button and not at the top of the page.
+            .confirmationDialog("Clear site data?", isPresented: $confirmingClear, titleVisibility: .visible) {
+                Button("Clear site data", role: .destructive) {
+                    Task {
+                        await model.clearSiteData()
+                        siteDataCleared = true
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This removes the cookies and stored data that Home Depot, Lowe's and PennyCentral keep in CentSeeker's browser, including a sign-in if you made one there. Your tracked items, tags and results are not touched.")
+            }
             if siteDataCleared {
                 Text("Site data cleared.")
                     .font(.footnote)
@@ -344,10 +356,13 @@ struct StoresScreen: View {
                 Text("No single sign is proof. A shopper's report, a deep markdown and a store page that shows the item unavailable but still priced each add a little. Only the price the register shows is certain.")
                 Text("Price endings and yellow tags prove nothing by themselves. On a tag, the date and the WAS price tell you more than the ending.")
                 Text("At Lowe's the bottom price is 2¢. The 7 to 13 week pattern shoppers report is Home Depot's only.")
-                Link("Read PennyCentral's guide", destination: PennyListService.guideURL)
             }
             .font(.footnote)
             .foregroundStyle(.secondary)
+            Link(destination: PennyListService.guideURL) {
+                Label("Read PennyCentral's guide", systemImage: "arrow.up.right.square")
+            }
+            .font(.footnote)
         }
 
         Section("How it works") {
@@ -395,10 +410,25 @@ struct BrowserSheet: View {
         model.gate.blockedPage[site] ?? site.homeURL
     }
 
+    /// Reload was tapped here, so a page is on its way even if the tab began empty.
+    @State private var asked = false
+
     var body: some View {
         NavigationStack {
             BrowserContainer(session: session)
                 .ignoresSafeArea(edges: .bottom)
+                .overlay {
+                    // An empty white page looked broken. Sample data opens no page by itself.
+                    if model.isDemo, !asked, isEmpty {
+                        ContentUnavailableView {
+                            Label("No page open", systemImage: "flask")
+                        } description: {
+                            Text("Sample data is on, so CentSeeker opens no pages. Tap Reload above to open \(site.title) yourself.")
+                                .font(.subheadline)
+                        }
+                        .background(.background)
+                    }
+                }
                 .navigationTitle(site.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -408,6 +438,7 @@ struct BrowserSheet: View {
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         Button("Back", systemImage: "chevron.backward") { session.webView.goBack() }
                         Button("Reload", systemImage: "arrow.clockwise") {
+                            asked = true
                             if isEmpty {
                                 session.webView.load(URLRequest(url: startURL))
                             } else {

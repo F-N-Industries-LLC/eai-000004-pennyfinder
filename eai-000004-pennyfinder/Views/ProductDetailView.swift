@@ -11,6 +11,7 @@ struct ProductDetailView: View {
     /// The page is part of a longer page that does the scrolling (the Scan tab's result under
     /// the camera). It then brings no scroll view and no title of its own.
     var embedded = false
+    @Environment(\.bottomMarkerHeight) private var markerHeight
     @State private var rechecking = false
     @State private var recheckError: String?
     @State private var refreshed: ProductSnapshot?
@@ -161,6 +162,9 @@ struct ProductDetailView: View {
                 .padding()
                 .frame(maxWidth: 640, alignment: .leading)
                 .frame(maxWidth: .infinity)
+                // Room for the sample-data label, so the page's last line clears it. (Set
+                // into another page, that page leaves the room.)
+                .padding(.bottom, embedded ? 0 : markerHeight)
             .onChange(of: sectionToReveal) { _, section in
                 guard let section else { return }
                 sectionToReveal = nil
@@ -413,7 +417,7 @@ struct ProductDetailView: View {
     @ViewBuilder
     private var identifiers: some View {
         let rows: [(String, String)] = [
-            (item.retailer.skuLabel, snapshot?.sku ?? lead?.sku),
+            (item.retailer.skuLabel, (snapshot?.sku ?? lead?.sku).map { TrackerText.sku($0, retailer: item.retailer) }),
             (item.retailer.itemIDLabel, snapshot?.itemID ?? lead?.itemID),
             ("Model", snapshot?.model),
             ("UPC", snapshot?.upc),
@@ -470,6 +474,11 @@ struct ProductDetailView: View {
 
     // MARK: Actions
 
+    /// The words on the button that reads the store's page: the first reading, or another.
+    static func recheckTitle(for snapshot: ProductSnapshot?) -> String {
+        snapshot == nil || snapshot?.isThirdPartyRecord == true ? "Check at my store" : "Check again now"
+    }
+
     private var actions: some View {
         VStack(alignment: .leading, spacing: 10) {
             Button {
@@ -477,7 +486,7 @@ struct ProductDetailView: View {
             } label: {
                 HStack {
                     if rechecking { ProgressView() }
-                    Text(snapshot == nil || snapshot?.isThirdPartyRecord == true ? "Check at my store" : "Check again now")
+                    Text(Self.recheckTitle(for: snapshot))
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -728,33 +737,33 @@ struct ProductDetailView: View {
         return (sale, fee, ship, cost, cost.map { sale - fee - ship - $0 })
     }
 
+    /// A field for a dollar amount. The sign is drawn beside the field, so a typed "24.99"
+    /// still reads as money (the placeholder alone used to carry the "$").
+    private func dollars(_ amount: Binding<String>) -> some View {
+        HStack(spacing: 1) {
+            Text("$")
+                .foregroundStyle(amount.wrappedValue.isEmpty ? .tertiary : .primary)
+                .accessibilityHidden(true)
+            TextField("0.00", text: amount)
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .fixedSize()
+        }
+        .frame(maxWidth: 120, minHeight: 30, alignment: .trailing)
+    }
+
     /// A neutral calculator: the user's own selling price, fee, shipping and what they paid.
     private var resaleBlock: some View {
         let logged = registerPaid
         return DisclosureGroup("Resale math", isExpanded: $resaleOpen) {
             VStack(alignment: .leading, spacing: 10) {
-                LabeledContent("Sells for") {
-                    TextField("$0.00", text: $salePrice)
-                        .keyboardType(.decimalPad)
-                        .multilineTextAlignment(.trailing)
-                        .frame(maxWidth: 120)
-                }
+                LabeledContent("Sells for") { dollars($salePrice) }
                 LabeledContent("Marketplace fee") {
                     Stepper("\(Int(feePercent))%", value: $feePercent, in: 0...40, step: 1)
                         .fixedSize()
                 }
-                LabeledContent("Shipping") {
-                    TextField("$0.00", text: $shipping)
-                        .keyboardType(.decimalPad)
-                        .multilineTextAlignment(.trailing)
-                        .frame(maxWidth: 120)
-                }
-                LabeledContent("You paid") {
-                    TextField("$0.00", text: $paidPrice)
-                        .keyboardType(.decimalPad)
-                        .multilineTextAlignment(.trailing)
-                        .frame(maxWidth: 120)
-                }
+                LabeledContent("Shipping") { dollars($shipping) }
+                LabeledContent("You paid") { dollars($paidPrice) }
                 if let logged, paidPrice.trimmingCharacters(in: .whitespaces).isEmpty {
                     Text("Using \(DetailText.smallAmount(logged.cents)) from your register result of \(DetailText.day(logged.date)). Type a price to use another.")
                         .font(.caption)

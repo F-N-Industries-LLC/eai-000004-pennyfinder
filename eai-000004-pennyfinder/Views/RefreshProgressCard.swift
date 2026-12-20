@@ -59,7 +59,9 @@ struct RefreshProgressCard: View {
     private var nowLine: some View {
         let line = PageActivity.shared.line ?? activity.current.map { "\($0.title)…" }
         if let line {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            // By their tops: a spinner has no baseline, and set on the text's it hung below
+            // a one-line message.
+            HStack(alignment: .top, spacing: 8) {
                 ProgressView()
                     .controlSize(.small)
                 Text(line)
@@ -185,7 +187,7 @@ private struct StepLine: View {
 
     private var heading: String {
         if step.state == .running, step.total > 0 {
-            return "\(step.title) · \(min(step.done + 1, step.total)) of \(step.total)"
+            return "\(step.title) · checking \(min(step.done + 1, step.total)) of \(step.total)"
         }
         return step.title
     }
@@ -245,7 +247,7 @@ private struct ItemCheckLine: View {
         switch check.outcome {
         case .checking: "\(kindWord) · checking at your store now…"
         case .read(let text): "\(kindWord) · \(text)"
-        case .failed(let why): "\(kindWord) · not read: \(why)"
+        case .failed(let why): "\(kindWord) · not read. \(why)"
         }
     }
 

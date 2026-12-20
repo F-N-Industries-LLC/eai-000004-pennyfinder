@@ -238,6 +238,9 @@ struct GuideScreen: View {
 /// One guide page.
 struct GuideTopicView: View {
     var topic: GuideTopic
+    @Environment(\.bottomMarkerHeight) private var markerHeight
+    /// The page's own heading is in view, so the bar does not repeat it.
+    @State private var headingOnScreen = true
     #if DEBUG
     @State private var debugPosition = ScrollPosition(edge: .top)
     #endif
@@ -249,6 +252,7 @@ struct GuideTopicView: View {
                     .font(.title2.weight(.bold))
                     .labelStyle(.titleAndIcon)
                     .fixedSize(horizontal: false, vertical: true)
+                    .onScrollVisibilityChange(threshold: 0.3) { headingOnScreen = $0 }
                 ForEach(Array(topic.blocks.enumerated()), id: \.offset) { _, block in
                     GuideBlockView(block: block)
                 }
@@ -261,9 +265,22 @@ struct GuideTopicView: View {
             .padding()
             .frame(maxWidth: 640, alignment: .leading)
             .frame(maxWidth: .infinity)
+            .padding(.bottom, markerHeight)
         }
         .navigationTitle(topic.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            // The page opens with its title as a heading, so the bar showed it twice. The
+            // bar's copy appears when the heading has scrolled off.
+            ToolbarItem(placement: .principal) {
+                Text(topic.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .opacity(headingOnScreen ? 0 : 1)
+                    .animation(.easeInOut(duration: 0.15), value: headingOnScreen)
+                    .accessibilityHidden(headingOnScreen)
+            }
+        }
         #if DEBUG
         .scrollPosition($debugPosition)
         .onScrollGeometryChange(for: GuideDebug.Extent.self) { geometry in

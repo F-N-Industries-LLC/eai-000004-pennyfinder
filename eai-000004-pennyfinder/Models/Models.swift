@@ -101,10 +101,17 @@ struct Store: Codable, Hashable, Identifiable, Sendable {
         city.isEmpty ? name : city
     }
 
+    /// "2100 Market Street · Riverton, TX 75000". The ZIP stays with the town, as an address
+    /// writes it: as a third part it wrapped onto a line of its own ("· 75000").
     var addressLine: String {
-        [street, [city, state].filter { !$0.isEmpty }.joined(separator: ", "), postalCode]
+        [street, townLine].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// "Riverton, TX 75000".
+    var townLine: String {
+        [[city, state].filter { !$0.isEmpty }.joined(separator: ", "), postalCode]
             .filter { !$0.isEmpty }
-            .joined(separator: " · ")
+            .joined(separator: " ")
     }
 }
 

@@ -10,9 +10,13 @@ import SwiftUI
 /// Show it inside a `NavigationStack`: the item lookup and the Learn page are pushed from it.
 struct TagResultView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.bottomMarkerHeight) private var markerHeight
     var reading: TagReading
     /// Set where the view is the result of a scan, to offer "Scan another".
     var onScanAnother: (() -> Void)?
+    /// Shown above the result and scrolled with it: the Scan tab's store line, mode buttons
+    /// and "Scan another" in one pane, so the result is not left a short window under them.
+    var top: AnyView?
 
     /// The reading after the user's corrections (same id as `reading`).
     @State private var edited: TagReading?
@@ -24,9 +28,10 @@ struct TagResultView: View {
     @State private var shownItem: DetailItem?
     @State private var showsLines = false
 
-    init(reading: TagReading, onScanAnother: (() -> Void)? = nil) {
+    init(reading: TagReading, onScanAnother: (() -> Void)? = nil, top: AnyView? = nil) {
         self.reading = reading
         self.onScanAnother = onScanAnother
+        self.top = top
     }
 
     private var current: TagReading {
@@ -41,6 +46,7 @@ struct TagResultView: View {
         let lead = knownLead(for: reading)
         ScrollViewReader { proxy in
             ScrollView {
+                if let top { top }
                 VStack(alignment: .leading, spacing: 18) {
                     header(reading, assessment)
                     readReport(reading, assessment).id("report")
@@ -58,12 +64,15 @@ struct TagResultView: View {
                 .padding()
                 .frame(maxWidth: 640, alignment: .leading)
                 .frame(maxWidth: .infinity)
+                // Room for the sample-data label, so the page's last line clears it.
+                .padding(.bottom, markerHeight)
             }
             #if DEBUG
             .task { await runLaunchOptions(proxy) }
             #endif
         }
-        .navigationTitle("Shelf tag")
+        // Set into the Scan tab's one pane it is that tab's page, under that tab's title.
+        .navigationTitle(top == nil ? "Shelf tag" : "Scan")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(item: $shownItem) { item in
             ProductDetailView(item: item)

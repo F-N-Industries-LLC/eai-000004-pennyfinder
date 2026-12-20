@@ -699,8 +699,14 @@ struct PanePlaceholder: View {
     var symbol: String
 
     var body: some View {
-        ContentUnavailableView(title, systemImage: symbol, description: Text(message))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        ContentUnavailableView {
+            Label(title, systemImage: symbol)
+        } description: {
+            // The default is close to title size, which ran a three-line message off the page.
+            Text(message)
+                .font(.subheadline)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

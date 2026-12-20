@@ -99,14 +99,15 @@ struct AssistantChecklist: Identifiable {
 
     /// The items under their priority, in the order given.
     var byPriority: [Stop] {
-        let hasFirst = items.contains { $0.priority == .first }
-        return Priority.allCases.compactMap { priority in
-            let these = items.filter { $0.priority == priority }
-            guard !these.isEmpty else { return nil }
-            // "Then" follows something. With nothing marked to check first, the group that
-            // would have followed is simply the list.
-            let heading = priority == .then && !hasFirst ? "Check these" : priority.label
-            return Stop(id: "p:\(priority.rawValue)", heading: heading, items: these)
+        let groups = Priority.allCases.filter { priority in items.contains { $0.priority == priority } }
+        return groups.map { priority in
+            // "Then" and "If there's time" follow something. With nothing marked to check
+            // first, the group that leads is simply the list.
+            let leadsUnranked = priority == groups.first && priority != .first
+            return Stop(
+                id: "p:\(priority.rawValue)", heading: leadsUnranked ? "Check these" : priority.label,
+                items: items.filter { $0.priority == priority }
+            )
         }
     }
 }

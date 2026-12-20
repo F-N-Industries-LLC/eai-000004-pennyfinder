@@ -57,6 +57,7 @@ struct ScanScreen: View {
     @State private var preparing = false
     /// The camera is taking the still. It has to keep running until the photo comes back, so
     /// this state alone never pauses it.
+    @Environment(\.bottomMarkerHeight) private var markerHeight
     @State private var capturing = false
     @State private var torchOn = false
     @State private var picked: PhotosPickerItem?
@@ -216,13 +217,18 @@ struct ScanScreen: View {
             if pageScrollsWhole {
                 barcodePage(viewport: proxy.size)
             } else if captureHoldsResult {
-                captureStack
-                    .frame(width: proxy.size.width, height: proxy.size.height)
+                // One pane, a tag on show. The store, the mode buttons and "Scan another"
+                // head the result and scroll away with it: fixed in place they took two
+                // fifths of the screen and left the result a short window.
+                tagResult(header: AnyView(tagResultHeader))
             } else {
                 ScrollView {
-                    FillOrScroll(viewport: proxy.size.height) {
+                    // Less the sample-data label, which this pane is not told about: the
+                    // pane's last line sat under it.
+                    FillOrScroll(viewport: max(0, proxy.size.height - markerHeight)) {
                         captureStack
                     }
+                    .padding(.bottom, markerHeight)
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollDismissesKeyboard(.interactively)
@@ -262,6 +268,8 @@ struct ScanScreen: View {
                     barcodeResultInline(viewport: viewport)
                         .id(Anchor.result)
                 }
+                // Room for the sample-data label, so the page's last line clears it.
+                .padding(.bottom, markerHeight)
             }
             .scrollDismissesKeyboard(.interactively)
             .environment(\.hostScrollProxy, scroller)
@@ -270,7 +278,7 @@ struct ScanScreen: View {
                     ScanPausedPill {
                         withAnimation(.snappy) { scroller.scrollTo(Anchor.top, anchor: .top) }
                     }
-                    .padding(.bottom, 10)
+                    .padding(.bottom, 10 + markerHeight)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
@@ -363,13 +371,8 @@ struct ScanScreen: View {
                     .padding()
             case .tag:
                 if shownTag != nil {
-                    if layout.twoPane {
-                        tagPausedCard
-                    } else {
-                        tagPausedBar
-                        Divider()
-                        tagResult
-                    }
+                    // Two panes only: in one pane the result has the page (`tagResultHeader`).
+                    tagPausedCard
                 } else {
                     tagCameraArea
                         .frame(maxWidth: .infinity)
@@ -776,6 +779,20 @@ struct ScanScreen: View {
         }
     }
 
+    /// One pane, a tag on show: what stands above the result and scrolls with it.
+    private var tagResultHeader: some View {
+        VStack(spacing: 0) {
+            StoreBanner()
+                .padding(.horizontal)
+                .padding(.top, 10)
+            ScanModePicker(mode: $mode)
+                .padding(.horizontal)
+                .padding(.vertical, 10)
+            tagPausedBar
+            Divider()
+        }
+    }
+
     /// One pane: the camera gives its room to the result, and this row brings it back.
     private var tagPausedBar: some View {
         HStack(spacing: 10) {
@@ -802,24 +819,44 @@ struct ScanScreen: View {
 
     /// Two panes: the result has its own pane, so the camera's place says why it stopped.
     private var tagPausedCard: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "pause.circle")
-                .font(.largeTitle)
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            Text("The camera is paused while this tag is showing.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            Button(action: scanAnother) {
-                Label("Scan another", systemImage: "camera.viewfinder")
+        // With room, a card that fills the camera's place. In a short pane (a phone on its
+        // side) one row, so "Scan another" is on the first screen and not under the tab bar.
+        ViewThatFits(in: .vertical) {
+            VStack(spacing: 12) {
+                Image(systemName: "pause.circle")
+                    .font(.largeTitle)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text("The camera is paused while this tag is showing.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(action: scanAnother) {
+                    Label("Scan another", systemImage: "camera.viewfinder")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .tint(tint)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .tint(tint)
+            .padding()
+            HStack(spacing: 10) {
+                Label("Camera paused", systemImage: "pause.circle")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button(action: scanAnother) {
+                    Label("Scan another", systemImage: "camera.viewfinder")
+                        .lineLimit(1)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(tint)
+                .frame(minHeight: 44)
+                .accessibilityHint("The camera is paused while this tag is showing")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
         }
-        .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 16))
         .padding(.horizontal)
@@ -901,14 +938,14 @@ struct ScanScreen: View {
     private var resultPane: some View {
         switch mode {
         case .barcode: barcodeResult
-        case .tag: tagResult
+        case .tag: tagResult()
         }
     }
 
     @ViewBuilder
-    private var tagResult: some View {
+    private func tagResult(header: AnyView? = nil) -> some View {
         if let reading = shownTag {
-            TagResultView(reading: reading, onScanAnother: scanAnother)
+            TagResultView(reading: reading, onScanAnother: scanAnother, top: header)
                 .id(reading.id)
                 .safeAreaInset(edge: .top, spacing: 0) {
                     if candidates.count > 1, candidates.contains(where: { $0.id == reading.id }) {

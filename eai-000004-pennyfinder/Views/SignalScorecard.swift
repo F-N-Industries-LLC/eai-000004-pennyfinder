@@ -19,10 +19,23 @@ struct SignalScorecard: View {
     private var seen: [StackSignal] { signals.filter { $0.manual == nil } }
     private var manual: [StackSignal] { signals.filter { $0.manual != nil } }
 
+    /// The count's verdict, worded so it does not argue with the meter under it. One or two
+    /// signals can be heavy ones (many recent reports), and then the meter reads "Strong"
+    /// right under "One signal on its own means little".
+    static func verdict(_ signals: [StackSignal], strength: SignalStrength?, retailer: Retailer) -> String {
+        let counted = SignalStack.verdict(signals, retailer: retailer)
+        guard let strength, strength.tier == .strong, !signals.contains(where: \.pageShowsBottomPrice) else { return counted }
+        switch SignalStack.metCount(signals) {
+        case 1: return "One signal, though one that counts for a lot. Look for a second."
+        case 2: return "Two signals, and they count for a lot. Worth a look next time you're in the store."
+        default: return counted
+        }
+    }
+
     var body: some View {
         DetailCard(
             title: "Signals: \(SignalStack.metCount(signals)) of \(signals.count)",
-            subtitle: SignalStack.verdict(signals, retailer: retailer)
+            subtitle: Self.verdict(signals, strength: strength, retailer: retailer)
         ) {
             if let strength {
                 // The same meter the list rows carry, with everything it is made of.
@@ -107,7 +120,7 @@ private struct SignalRow: View {
                 // How much this one counts when it is met, so the rows can be told apart.
                 Text(SignalRanker.weightLabel(for: signal))
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(signal.state == .met ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                    .foregroundStyle(signal.state == .met ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
             }
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)

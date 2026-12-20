@@ -110,12 +110,22 @@ struct WhereToLookCard: View {
                     NeighborRow(item: item, strength: nil)
                 }
             }
-            Text("“Check at my store” below reads the store's page, which gives the aisle and bay for most items it stocks.")
+            Text(recheckHint)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             mapNote
         }
+    }
+
+    /// How to get the aisle, naming the button as the page words it
+    /// (`ProductDetailView.recheckTitle`).
+    private var recheckHint: String {
+        let button = ProductDetailView.recheckTitle(for: snapshot)
+        if snapshot == nil || snapshot?.isThirdPartyRecord == true {
+            return "“\(button)” below reads the store's page, which gives the aisle and bay for most items it stocks."
+        }
+        return "The store's page gave no aisle for this item when it was read. “\(button)” below reads it again."
     }
 
     /// Why the estimate names that aisle, in a sentence, and where else to look when the
@@ -132,7 +142,7 @@ struct WhereToLookCard: View {
 
     private func unknown(in guide: StoreAreaGuide) -> some View {
         DetailCard(title: "Where to look", subtitle: "No aisle on record for this item at your store yet.") {
-            Text("“Check at my store” below reads the store's page, which gives the aisle and bay for most items it stocks.")
+            Text(recheckHint)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -227,25 +237,46 @@ struct AisleStrip: View {
 
     var body: some View {
         if aisles.count > 1 {
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal) {
-                    HStack(spacing: 6) {
-                        ForEach(aisles) { aisle in
-                            chip(aisle)
-                                .id(aisle.id)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Aisles with marked-down items the app has read here, and how many in each")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 6) {
+                            ForEach(aisles) { aisle in
+                                chip(aisle)
+                                    .id(aisle.id)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .scrollIndicators(.hidden)
+                    // More aisles than fit: the row fades out at its ends, where it used to
+                    // cut a box in half ("12" read as "2").
+                    .contentMargins(.horizontal, Self.fade, for: .scrollContent)
+                    .mask {
+                        HStack(spacing: 0) {
+                            LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                                .frame(width: Self.fade)
+                            Color.black
+                            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                                .frame(width: Self.fade)
                         }
                     }
-                    .padding(.vertical, 2)
-                }
-                .scrollIndicators(.hidden)
-                .onAppear {
-                    if let marked { proxy.scrollTo(marked, anchor: .center) }
+                    .onAppear {
+                        if let marked { proxy.scrollTo(marked, anchor: .center) }
+                    }
                 }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(spoken)
         }
     }
+
+    /// How far in from each end the row fades.
+    private static let fade: CGFloat = 12
 
     private func chip(_ aisle: StoreAreaGuide.Aisle) -> some View {
         let isMarked = aisle.name == marked

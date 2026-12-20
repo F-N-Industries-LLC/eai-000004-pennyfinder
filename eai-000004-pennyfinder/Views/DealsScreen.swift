@@ -179,9 +179,8 @@ struct DealsScreen: View {
                     StoreBanner()
                     // Only where there is more than one list to choose from.
                     if modes.count > 1 { modeSwitch }
-                }
-
-                Section {
+                    // One line in this card, not a card of its own: on a small screen (the
+                    // iPhone Duo's cover) a second card pushed the first item off the page.
                     Button {
                         showingAssistant = true
                     } label: {
@@ -527,24 +526,24 @@ private struct AssistantEntryRow: View {
     var list: AssistantChecklist?
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Image(systemName: "sparkles")
-                .font(.title3)
+                .font(.body)
                 .foregroundStyle(.tint)
-                .frame(width: 28)
+                .frame(width: 24)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(list == nil ? "Ask AI what to check" : "Your list: \(list?.title ?? "")")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(list.map { "\($0.items.count) item\($0.items.count == 1 ? "" : "s") to check. Tap to open." }
-                     ?? "Name a kind of item and get a list to walk the store with.")
+            Text(list.map { "Your list: \($0.title)" } ?? "Ask AI what to check")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            if let list {
+                Text("\(list.items.count) item\(list.items.count == 1 ? "" : "s")")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .fixedSize()
             }
-            Spacer(minLength: 0)
             Image(systemName: "chevron.right")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.tertiary)
@@ -553,5 +552,6 @@ private struct AssistantEntryRow: View {
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
+        .accessibilityHint(list == nil ? "Name a kind of item and get a list to walk the store with." : "Opens your list.")
     }
 }
