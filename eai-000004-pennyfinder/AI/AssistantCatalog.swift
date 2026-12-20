@@ -185,7 +185,7 @@ final class AssistantCatalog {
     /// Entries that match, the best first: those matching more of the keywords, then those
     /// with stronger signals. With no keywords, everything by signal strength.
     func search(_ query: Query) -> (total: Int, items: [Entry]) {
-        let words = Array(Set(query.keywords.map(Self.stem).filter { !$0.isEmpty }))
+        let words = Array(Set(query.keywords.map { Self.stem($0) }.filter { !$0.isEmpty }))
         var matched: [(entry: Entry, hits: Int, at: Int)] = []
         for (at, entry) in entries.enumerated() {
             if let source = query.source, !entry.sources.contains(source) { continue }

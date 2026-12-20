@@ -23,7 +23,7 @@ struct AssistantSettingsSection: View {
         #if DEBUG
         if AssistantDebug.showsSavedKey { return "sk-ant-…demo" }
         #endif
-        return APIKeyStore.read().map(APIKeyStore.masked)
+        return APIKeyStore.read().map { APIKeyStore.masked($0) }
     }
 
     private var choice: AssistantModelChoice {

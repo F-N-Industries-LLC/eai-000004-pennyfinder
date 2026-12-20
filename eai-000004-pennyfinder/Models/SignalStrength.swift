@@ -134,7 +134,7 @@ enum SignalRanker {
         let met = SignalStack.metCount(signals)
         // The store page itself shows the bottom price: the signals are beside the point.
         if signals.contains(where: \.pageShowsBottomPrice) {
-            let bottom = (evidence?.priceCents).map(PennyAnalyzer.amountText) ?? "the bottom price"
+            let bottom = (evidence?.priceCents).map { PennyAnalyzer.amountText($0) } ?? "the bottom price"
             let rest = parts.sorted { $0.weight > $1.weight }.map(\.text)
             return SignalStrength(score: 100, tier: .shown, met: met, total: signals.count, highlights: ["store page shows \(bottom)"] + rest)
         }

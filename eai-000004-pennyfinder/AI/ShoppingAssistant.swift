@@ -100,7 +100,8 @@ final class ShoppingAssistant {
             reply = Self.emptyDataReply(retailer: retailer, store: catalog.store)
             return
         }
-        let client = ClaudeClient(apiKey: key, transport: transport)
+        let send: ClaudeClient.Transport = transport
+        let client = ClaudeClient(apiKey: key, transport: send)
         let choice = AssistantModelChoice.current
         task = Task { [weak self] in
             guard let self else { return }

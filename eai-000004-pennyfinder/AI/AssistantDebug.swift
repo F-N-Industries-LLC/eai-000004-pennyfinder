@@ -59,17 +59,15 @@ enum AssistantDebug {
         var body: [String: Any]
     }
 
-    /// Answers requests from a script, and keeps each request for the checks to read.
-    private final class Script: @unchecked Sendable {
-        private let lock = NSLock()
+    /// Answers requests from a script, and keeps each request for the checks to read. It
+    /// lives on the main actor, as the checks do; the transport hops there to answer.
+    private final class Script {
         private var answers: [Canned]
         private(set) var requests: [URLRequest] = []
 
         init(_ answers: [Canned]) { self.answers = answers }
 
         func next(for request: URLRequest) -> (Data, HTTPURLResponse) {
-            lock.lock()
-            defer { lock.unlock() }
             requests.append(request)
             let canned = answers.isEmpty ? Canned(status: 500, body: ["type": "error", "error": ["type": "api_error", "message": "script ran out"]]) : answers.removeFirst()
             let data = (try? JSONSerialization.data(withJSONObject: canned.body)) ?? Data()
@@ -82,7 +80,7 @@ enum AssistantDebug {
         }
 
         var transport: ClaudeClient.Transport {
-            { [self] request in next(for: request) }
+            { [self] request in await next(for: request) }
         }
     }
 
@@ -127,10 +125,10 @@ enum AssistantDebug {
                   schema["additionalProperties"] as? Bool == false,
                   Set(required) == Set(properties.keys)
             else { return false }
-            return properties.values.allSatisfy { ($0 as? [String: Any]).map(isStrict) ?? false }
+            return properties.values.allSatisfy { value in (value as? [String: Any]).map { isStrict($0) } ?? false }
         }
         if schema["type"] as? String == "array" {
-            return (schema["items"] as? [String: Any]).map(isStrict) ?? false
+            return (schema["items"] as? [String: Any]).map { isStrict($0) } ?? false
         }
         return schema["type"] is String
     }
