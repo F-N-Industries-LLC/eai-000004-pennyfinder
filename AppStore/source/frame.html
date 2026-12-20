@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>
+  html,body{margin:0;padding:0;height:100%;overflow:hidden}
+  body{font-family:-apple-system,"SF Pro Display","Helvetica Neue",sans-serif;position:relative;
+    background:radial-gradient(120vw 90vh at 50% 20%, #23876a 0%, #14674f 50%, #07463a 100%);}
+  .grid{position:absolute;inset:0;opacity:.06;
+    background-image:linear-gradient(#fff 2px,transparent 2px),linear-gradient(90deg,#fff 2px,transparent 2px);
+    background-size:var(--cell) var(--cell)}
+  .text{position:absolute;left:0;right:0;top:0;height:var(--head);display:flex;flex-direction:column;
+    align-items:center;justify-content:center;text-align:center;padding:0 5vw;box-sizing:border-box}
+  h1{margin:0;color:#fff;font-weight:800;font-size:var(--h1);letter-spacing:-.02em;line-height:1.05}
+  h1 em{font-style:normal;color:#f5bd8a}
+  p{margin:calc(var(--h1)*.28) 0 0;color:rgba(255,255,255,.86);font-weight:500;font-size:calc(var(--h1)*.44);line-height:1.2}
+  .shot{position:absolute;left:50%;top:var(--head);transform:translateX(-50%);height:var(--shot);
+    border-radius:var(--radius);border:var(--bezel) solid #0c1512;background:#0c1512;overflow:hidden;
+    box-shadow:0 calc(var(--bezel)*3) calc(var(--bezel)*7) rgba(0,0,0,.45)}
+  .shot img{display:block;height:100%;border-radius:calc(var(--radius) - var(--bezel))}
+</style></head>
+<body>
+<div class="grid"></div>
+<div class="text"><h1 id="t"></h1><p id="s"></p></div>
+<div class="shot"><img id="i"></div>
+<script>
+  const q = new URLSearchParams(location.search);
+  const W = innerWidth, H = innerHeight, wide = W > H;
+  const head = H * (wide ? 0.215 : 0.185);
+  const shot = H - head - H * (wide ? 0.045 : 0.03);
+  const r = document.documentElement.style;
+  r.setProperty('--head', head + 'px'); r.setProperty('--shot', shot + 'px');
+  r.setProperty('--h1', (wide ? H * 0.062 : W * 0.082) + 'px');
+  r.setProperty('--radius', (wide ? H * 0.035 : W * 0.085) + 'px');
+  r.setProperty('--bezel', (wide ? H * 0.008 : W * 0.014) + 'px');
+  r.setProperty('--cell', (wide ? H / 9 : W / 6) + 'px');
+  document.getElementById('t').innerHTML = q.get('title') || '';
+  document.getElementById('s').textContent = q.get('sub') || '';
+  document.getElementById('i').src = q.get('img');
+</script>
+</body></html>

@@ -1,0 +1,13 @@
+# macOS
+.DS_Store
+
+# Xcode: per-user state and build output
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+*.xcresult
+
+# Claude Code: per-session worktrees and local settings
+.claude/worktrees/
+.claude/settings.local.json

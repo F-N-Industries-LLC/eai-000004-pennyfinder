@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>
+  html,body{margin:0;padding:0}
+  body{width:1920px;height:1280px;overflow:hidden;position:relative;
+    font-family:-apple-system,"SF Pro Display","Helvetica Neue",sans-serif;
+    background:radial-gradient(1300px 1000px at 68% 46%, #23876a 0%, #14674f 48%, #07463a 100%);}
+  .grid{position:absolute;inset:0;opacity:.06;
+    background-image:linear-gradient(#fff 2px,transparent 2px),linear-gradient(90deg,#fff 2px,transparent 2px);
+    background-size:160px 160px;background-position:-20px -40px}
+  .copy{position:absolute;left:120px;top:0;bottom:0;width:720px;display:flex;flex-direction:column;justify-content:center}
+  h1{margin:0;color:#fff;font-size:108px;font-weight:800;letter-spacing:-3.5px;line-height:1.02}
+  h1 em{font-style:normal;color:#f5bd8a}
+  p{margin:36px 0 0;color:rgba(255,255,255,.88);font-size:44px;font-weight:500;line-height:1.28;letter-spacing:-.3px}
+  .art{position:absolute;left:985px;top:330px;width:860px;height:640px}
+  .tag{position:absolute;left:90px;top:80px;width:640px;height:416px;border-radius:28px;
+    background:linear-gradient(160deg,#ffe45c,#f9cf1e);transform:rotate(-5deg);
+    box-shadow:0 48px 90px rgba(0,0,0,.38);color:#16130a}
+  .tag .row{position:absolute;left:43px;right:43px;top:35px;display:flex;justify-content:space-between;
+    font-weight:700;font-size:34px;letter-spacing:1px;opacity:.82}
+  .tag .was{position:absolute;left:43px;top:102px;font-size:40px;font-weight:700;opacity:.8}
+  .tag .price{position:absolute;left:36px;top:136px;font-size:188px;font-weight:900;letter-spacing:-7px;line-height:1}
+  .tag .price sup{font-size:83px;letter-spacing:-3px;vertical-align:top;position:relative;top:21px;margin-right:5px}
+  .tag .bars{position:absolute;left:43px;right:43px;bottom:35px;height:55px;
+    background:repeating-linear-gradient(90deg,#16130a 0 7px,transparent 7px 12px,#16130a 12px 15px,transparent 15px 25px,#16130a 25px 36px,transparent 36px 41px,#16130a 41px 44px,transparent 44px 52px)}
+  .corner{position:absolute;width:88px;height:88px;border:10px solid #fff;opacity:.95}
+  .c1{left:-30px;top:-30px;border-right:none;border-bottom:none;border-radius:28px 0 0 0}
+  .c2{left:772px;top:-30px;border-left:none;border-bottom:none;border-radius:0 28px 0 0}
+  .c3{left:-30px;top:510px;border-right:none;border-top:none;border-radius:0 0 0 28px}
+  .chip{position:absolute;padding:15px 30px;border-radius:999px;background:#fff;color:#0b3d32;
+    font-size:36px;font-weight:700;box-shadow:0 18px 36px rgba(0,0,0,.28);white-space:nowrap}
+  .chip i{display:inline-block;width:21px;height:21px;border-radius:50%;margin-right:14px;vertical-align:middle;position:relative;top:-3px}
+  .k1{left:-70px;top:66px}.k1 i{background:#f9cf1e;box-shadow:0 0 0 4px #d9b20f inset}
+  .k2{left:96px;top:548px}.k2 i{background:#1f8a6b}
+  .k3{left:-60px;top:372px}.k3 i{background:#d4874a}
+  .coin{position:absolute;left:600px;top:330px;width:250px;height:250px;border-radius:50%;
+    background:#d58b4e;box-shadow:0 30px 56px rgba(0,0,0,.4),0 0 0 11px #d58b4e;
+    border:9px solid #f0b47e;box-sizing:border-box;display:flex;align-items:center;justify-content:center;
+    font-size:125px;font-weight:900;color:#6f3a12;letter-spacing:-5px;transform:rotate(8deg)}
+</style></head>
+<body>
+  <div class="grid"></div>
+  <div class="copy">
+    <h1>Read any<br><em>clearance tag</em></h1>
+    <p>See the date, the WAS price and the markdown stage. Then track the price as it drops.</p>
+  </div>
+  <div class="art">
+    <div class="tag">
+      <div class="row"><span>09 / 13 / 26</span><span>1007-733-912</span></div>
+      <div class="was">WAS $49.98</div>
+      <div class="price"><sup>$</sup>12<sup>03</sup></div>
+      <div class="bars"></div>
+    </div>
+    <div class="corner c1"></div><div class="corner c2"></div><div class="corner c3"></div>
+    <div class="chip k1"><i></i>Yellow tag</div>
+    <div class="chip k2"><i></i>Week 13 on clearance</div>
+    <div class="chip k3"><i></i>76% off</div>
+    <div class="coin">1¢</div>
+  </div>
+</body></html>

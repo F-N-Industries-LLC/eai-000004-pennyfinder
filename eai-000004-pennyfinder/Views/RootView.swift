@@ -1,0 +1,153 @@
+import SwiftUI
+
+enum AppTab: String, Hashable {
+    case deals, scan, history, learn, stores
+
+    /// The tab shown at launch. Debug builds can pick one with the `PF_TAB` environment
+    /// variable, which is how the screens get checked from the command line.
+    static var initial: AppTab {
+        #if DEBUG
+        if let name = ProcessInfo.processInfo.environment["PF_TAB"], let tab = AppTab(rawValue: name) {
+            return tab
+        }
+        #endif
+        return .deals
+    }
+}
+
+/// The tab bar, plus the window-shape and hinge tracking the screens lay themselves out with.
+struct RootView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var layout = LayoutContext()
+    @State private var tab = AppTab.initial
+
+    /// While sample data is showing, every tab says so.
+    private var marker: SampleDataMarker {
+        SampleDataMarker(showing: model.isDemo && !Self.sampleMarkerHidden)
+    }
+
+    var body: some View {
+        TabView(selection: $tab) {
+            Tab("Deals", systemImage: "tag.fill", value: AppTab.deals) {
+                DealsScreen()
+                    .modifier(marker)
+            }
+            Tab("Scan", systemImage: "barcode.viewfinder", value: AppTab.scan) {
+                ScanScreen()
+                    .modifier(marker)
+            }
+            Tab("Tracker", systemImage: "chart.line.downtrend.xyaxis", value: AppTab.history) {
+                TrackerScreen()
+                    .modifier(marker)
+            }
+            Tab("Learn", systemImage: "book.fill", value: AppTab.learn) {
+                GuideScreen()
+                    .modifier(marker)
+            }
+            Tab("Stores", systemImage: "mappin.and.ellipse", value: AppTab.stores) {
+                StoresScreen()
+                    .modifier(marker)
+            }
+        }
+        .tint(model.activeRetailer.tint)
+        .environment(\.layoutContext, layout)
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { size in
+            layout.size = size
+        }
+        // iPhone Duo: follow the hinge so two-pane screens keep clear of the crease.
+        .onHingeChange { _, context in
+            layout.fold = Self.fold(for: context)
+        }
+        .task {
+            #if DEBUG
+            // `PF_ACCESS_CHECK=all` runs the scripted checks of how the app reaches the sites
+            // (`AccessChecks`): canned pages, its own files, nothing asked of any site.
+            if AccessChecks.isRequested {
+                await AccessChecks.run()
+                return
+            }
+            // The developer self-test drives the browser tabs itself, so the app's own
+            // automatic refresh stays off while it runs.
+            if SelfTest.isRequested {
+                await SelfTest.runIfRequested(model: model, layout: { layout })
+                return
+            }
+            #endif
+            // Sample data (the Stores tab's switch, or `PF_DEMO=1` in a debug build) reads
+            // nothing from the network.
+            if model.isDemo {
+                DemoData.load(into: model)
+                return
+            }
+            model.start()
+            #if DEBUG
+            // `PF_LOOKUP=<code>` looks a code up at launch, standing in for a camera scan.
+            if let code = ProcessInfo.processInfo.environment["PF_LOOKUP"] {
+                try? await Task.sleep(for: .seconds(4))
+                let record = await model.lookup(code)
+                // `PF_EXTRAS=1` also saves the item and checks it at the other nearby stores.
+                if ProcessInfo.processInfo.environment["PF_EXTRAS"] != nil, let snapshot = record?.snapshot {
+                    let item = DetailItem(lead: model.lead(matching: snapshot), snapshot: snapshot)
+                    if !model.isWatching(item) { model.toggleWatch(item) }
+                    await model.checkNearbyStores(for: item, limit: 2)
+                }
+            }
+            #endif
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { model.resume() }
+        }
+        // Told once: a saved file this build could not read, and what became of it.
+        .alert("Some saved data could not be read", isPresented: Binding(
+            get: { model.storageNotice != nil },
+            set: { if !$0 { model.dismissStorageNotice() } }
+        )) {
+            Button("OK") { model.dismissStorageNotice() }
+        } message: {
+            Text(model.storageNotice ?? "")
+        }
+        .detailLaunchHook()
+        .demoTourHook(tab: $tab)
+    }
+
+    /// Debug builds can hide the marker for App Store screenshots (`PF_DEMO_NOBANNER=1`).
+    /// Release builds always show it.
+    private static var sampleMarkerHidden: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.environment["PF_DEMO_NOBANNER"] != nil
+        #else
+        false
+        #endif
+    }
+
+    private static func fold(for context: DeviceHingeContext) -> LayoutContext.Fold {
+        guard let hinge = context.hinge else { return .none }
+        if hinge.status == .partiallyOpen { return .partlyOpen }
+        if hinge.status == .fullyOpen { return .flat }
+        return .none
+    }
+}
+
+/// The marker shown on every tab while sample data is on: a small label just above the tab
+/// bar. (At the top it would sit over a screen's title once the list is scrolled.)
+private struct SampleDataMarker: ViewModifier {
+    var showing: Bool
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if showing {
+                Label("Sample data. These items are invented.", systemImage: "flask")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(.regularMaterial, in: .capsule)
+                    .padding(.bottom, 6)
+                    .accessibilityAddTraits(.isStaticText)
+            }
+        }
+    }
+}
