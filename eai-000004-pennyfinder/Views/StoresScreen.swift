@@ -9,6 +9,16 @@ struct StoresScreen: View {
     @State private var placeQuery = ""
     @State private var confirmingClear = false
     @State private var siteDataCleared = false
+    /// A store the user tapped while the phone is in another one, waiting for their answer.
+    @State private var switching: StoreSwitch?
+    @AppStorage(AdBlocker.settingKey) private var blocksAds = true
+
+    /// A choice of store that goes against the one the phone is in.
+    struct StoreSwitch: Identifiable, Hashable {
+        var here: Store
+        var to: Store
+        var id: String { here.id + ">" + to.id }
+    }
 
     /// What the app does with the sites, in the one wording used for it.
     static let readingStatement = "CentSeeker opens these sites' public pages in a web view, one page at a time, and reads what the page shows. Each site's terms of use apply, and some restrict automated reading."
@@ -23,6 +33,8 @@ struct StoresScreen: View {
                         storeSection(for: retailer)
                     }
                     sourcesSection
+                    AssistantSettingsSection()
+                        .id("assistant")
                     browserSection
                         .id("browser")
                     sampleSection
@@ -45,16 +57,35 @@ struct StoresScreen: View {
                 } message: {
                     Text("This removes the cookies and stored data that Home Depot, Lowe's and PennyCentral keep in CentSeeker's browser, including a sign-in if you made one there. Your tracked items, tags and results are not touched.")
                 }
+                .alert(
+                    switching.map { "You're at \($0.here.title)" } ?? "",
+                    isPresented: Binding(get: { switching != nil }, set: { if !$0 { switching = nil } }),
+                    presenting: switching
+                ) { change in
+                    Button("Switch to \(change.to.title)") { model.choose(change.to) }
+                    Button("Stay with this store", role: .cancel) {}
+                } message: { change in
+                    Text(Self.switchMessage(change))
+                }
                 #if DEBUG
                 .task {
                     let environment = ProcessInfo.processInfo.environment
-                    // PF_STORES_SHOW=browser|sample|about scrolls to that part, for screenshots.
+                    // PF_STORES_SHOW=assistant|browser|sample|about scrolls to that part, for screenshots.
                     if let part = environment["PF_STORES_SHOW"] {
                         try? await Task.sleep(for: .seconds(1))
                         proxy.scrollTo(part, anchor: .top)
                     }
                     // PF_STORES_CLEAR=1 opens the "Clear site data" confirmation.
                     if environment["PF_STORES_CLEAR"] != nil { confirmingClear = true }
+                    // PF_STORES_SWITCH=ask taps another store while the phone is in one, which
+                    // shows the question; =done answers it "Switch", to show the Stores tab after.
+                    if let step = environment["PF_STORES_SWITCH"] {
+                        try? await Task.sleep(for: .seconds(1))
+                        if let here = model.atStore,
+                           let other = (model.nearby[here.retailer] ?? []).first(where: { $0.id != here.id }) {
+                            if step == "done" { model.choose(other) } else { tap(other) }
+                        }
+                    }
                     // PF_BROWSER=homeDepot|lowes|pennyCentral opens that site's Browser sheet.
                     if let site = environment["PF_BROWSER"].flatMap(Site.init(rawValue:)) { browser = site }
                     // PF_PLACE=76137 runs the ZIP/city store search at launch, for checks.
@@ -82,6 +113,16 @@ struct StoresScreen: View {
             } else if let store = model.atStore {
                 Label("You're at \(store.title)", systemImage: "location.fill")
                     .foregroundStyle(store.retailer.tint)
+                if model.isOverridingAtStore, let chosen = model.activeStore, chosen.id != store.id {
+                    // The user's own choice is standing in for the store the phone is in.
+                    Text("Showing \(chosen.title) instead, because you chose it. It stays until you leave this store.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button("Use the store I'm in", systemImage: "location.fill") {
+                        model.useStoreImIn()
+                    }
+                    .disabled(model.isDemo && !Self.allowsSampleStoreChoice)
+                }
             } else if model.location.location != nil {
                 Label("Not inside a Home Depot or Lowe's right now. Using the stores chosen below.", systemImage: "location")
                     .foregroundStyle(.secondary)
@@ -127,7 +168,7 @@ struct StoresScreen: View {
         } header: {
             Text("Find your store")
         } footer: {
-            Text("Your location, or the ZIP code or city you type, is sent to Apple Maps to find stores near you. On your phone it picks the store you are in. That store is then set on the retailer's site, and its number, city and state are used on PennyCentral. The developer never receives your location.")
+            Text("Your location, or the ZIP code or city you type, is sent to Apple Maps to find stores near you. On your phone it picks the store you are in when you arrive. You can still tap another store while you are there: the app asks first, then keeps your choice until you leave. The store in use is set on the retailer's site, and its number, city and state are used on PennyCentral. The developer never receives your location.")
         }
     }
 
@@ -162,9 +203,36 @@ struct StoresScreen: View {
         }
     }
 
+    /// What the question says under its title. It names the store the app would switch to,
+    /// says the switch is the user's to make, and says how long it lasts.
+    static func switchMessage(_ change: StoreSwitch) -> String {
+        let other = change.to.retailer == change.here.retailer ? "" : " That also switches the app to \(change.to.retailer.shortName)."
+        return "CentSeeker picked this store because your phone is in it. Switch to \(change.to.title) anyway?\(other) Your choice stays until you leave here, and you can switch back in the Stores tab."
+    }
+
+    /// Sample data shows invented stores and lets nothing be chosen. A debug launch may
+    /// allow it, to show the question in a screenshot.
+    static var allowsSampleStoreChoice: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.environment["PF_STORES_SWITCH"] != nil
+        #else
+        false
+        #endif
+    }
+
+    /// The user tapped a store. When the phone is in another one, ask before going against
+    /// it; the answer "Switch" is then the choice.
+    private func tap(_ store: Store) {
+        if let here = model.storeToConfirmLeaving(for: store) {
+            switching = StoreSwitch(here: here, to: store)
+        } else {
+            model.choose(store)
+        }
+    }
+
     private func storeRow(_ store: Store, chosen: Bool) -> some View {
         Button {
-            model.choose(store)
+            tap(store)
         } label: {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -175,7 +243,13 @@ struct StoresScreen: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                if let distance = model.distance(to: store) {
+                if model.atStore?.id == store.id {
+                    // The store the phone is in, whether or not it is the one in use.
+                    Label("You're here", systemImage: "location.fill")
+                        .labelStyle(CompactLabelStyle())
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if let distance = model.distance(to: store) {
                     Text(DistanceText.miles(distance))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -189,7 +263,7 @@ struct StoresScreen: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .disabled(model.isDemo)
+        .disabled(model.isDemo && !Self.allowsSampleStoreChoice)
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 
@@ -199,10 +273,14 @@ struct StoresScreen: View {
         return Section {
             Toggle("PennyCentral clearance records", isOn: $clearance.usesRecords)
                 .disabled(model.isDemo)
+            Toggle("Block ads on PennyCentral", isOn: $blocksAds)
+                .onChange(of: blocksAds) { _, on in
+                    WebSession.pennyCentral.setAdBlocking(on)
+                }
         } header: {
             Text("Sources")
         } footer: {
-            Text("Adds what PennyCentral's Clearance Finder page has recorded for your Home Depot to the Clearance list, labeled as a record with its age. Off, the list comes from homedepot.com alone. Reported pennies are separate and stay on.")
+            Text("Clearance records adds what PennyCentral's Clearance Finder page has recorded for your Home Depot to the Clearance list, labeled as a record with its age. Off, the list comes from homedepot.com alone. Reported pennies are separate and stay on.\n\nBlock ads stops the adverts, pop-ups and video players on PennyCentral's pages from loading in CentSeeker's browser, so they can no longer open over the app. The site's own content loads as before. PennyCentral is paid for by its adverts; visiting pennycentral.com in your own browser supports it.")
         }
     }
 

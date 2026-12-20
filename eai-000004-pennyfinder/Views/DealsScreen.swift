@@ -14,6 +14,7 @@ struct DealsScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(\.layoutContext) private var windowLayout
     @State private var selection: DetailItem?
+    @State private var showingAssistant = DealsScreen.assistantOpensAtLaunch
     /// The list last chosen for each retailer.
     @AppStorage("dealsMode.homeDepot") private var homeDepotMode = DealsMode.penny
     @AppStorage("dealsMode.lowes") private var lowesMode = DealsMode.clearance
@@ -48,7 +49,13 @@ struct DealsScreen: View {
                     // Refresh reads the lists again, so it stays in the list's own bar in
                     // both layouts. In the item pane's bar it read as "refresh this item".
                     .toolbar {
-                        if layout.isMeasured { refreshItem }
+                        if layout.isMeasured {
+                            assistantItem
+                            refreshItem
+                        }
+                    }
+                    .sheet(isPresented: $showingAssistant) {
+                        AssistantScreen()
                     }
             }
         } secondary: {
@@ -76,6 +83,20 @@ struct DealsScreen: View {
         }
     }
 
+    private static var assistantOpensAtLaunch: Bool {
+        #if DEBUG
+        AssistantDebug.opensAtLaunch
+        #else
+        false
+        #endif
+    }
+
+    private var assistantItem: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button("Ask AI", systemImage: "sparkles") { showingAssistant = true }
+        }
+    }
+
     private var refreshItem: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Button("Refresh", systemImage: "arrow.clockwise") {
@@ -97,6 +118,7 @@ struct DealsScreen: View {
 
     private var isBusy: Bool {
         model.clearanceLoading(for: retailer) || (retailer == .homeDepot && model.leadsLoading)
+            || (model.activity.isRunning && model.activity.userAsked)
     }
 
     // MARK: Mode
@@ -157,6 +179,22 @@ struct DealsScreen: View {
                     StoreBanner()
                     // Only where there is more than one list to choose from.
                     if modes.count > 1 { modeSwitch }
+                }
+
+                Section {
+                    Button {
+                        showingAssistant = true
+                    } label: {
+                        AssistantEntryRow(list: model.assistant.checklist)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // What a refresh is doing, step by step, and each item as it is checked.
+                if model.activity.isRunning || model.activity.summary != nil {
+                    Section {
+                        RefreshProgressCard()
+                    }
                 }
 
                 // A site asking for a human check stops this list's reading. Its message
@@ -298,15 +336,15 @@ struct DealsScreen: View {
             } header: {
                 Text("Tracking")
             } footer: {
-                Text("Checked again at your store a few at a time, at most every few hours. Swipe left on an item to stop tracking it. Its full history is in the Tracker tab.")
+                Text("Checked again at your store a few at a time, at most every few hours, and when you tap Refresh. Swipe left on an item to stop tracking it. Its full history is in the Tracker tab.")
             }
         }
     }
 
     // MARK: Reported pennies
 
-    private var sortedLeads: [(lead: PennyLead, check: ProductSnapshot?)] {
-        model.rankedLeads.map { (lead: $0, check: model.check(for: $0)) }
+    private var sortedLeads: [(lead: PennyLead, check: ProductSnapshot?, strength: SignalStrength)] {
+        model.rankedLeads.map { (lead: $0, check: model.check(for: $0), strength: model.strength(of: $0)) }
     }
 
     @ViewBuilder
@@ -361,14 +399,15 @@ struct DealsScreen: View {
                     Button {
                         selection = DetailItem(lead: pair.lead, snapshot: pair.check)
                     } label: {
-                        LeadRow(lead: pair.lead, check: pair.check, homeState: model.selected[.homeDepot]?.state)
+                        LeadRow(lead: pair.lead, check: pair.check, homeState: model.selected[.homeDepot]?.state,
+                                strength: pair.strength, isChecking: model.activity.isChecking(lead: pair.lead.id))
                     }
                     .buttonStyle(.plain)
                     .listRowBackground(isSelected(lead: pair.lead) ? Color.appAccent.opacity(0.12) : nil)
                 }
                 if !model.isRadarRunning, model.activeStore?.number != nil {
                     Button("Check more reported pennies at my store", systemImage: "dot.radiowaves.left.and.right") {
-                        model.startRadar(limit: 15)
+                        model.startRadar(limit: 15, userAsked: true)
                     }
                 }
             }
@@ -408,11 +447,13 @@ struct DealsScreen: View {
     /// shopper reports above and is never worded as a report, a price or a register result.
     @ViewBuilder
     private var possiblePenniesSection: some View {
-        let flagged = model.clearanceItems(for: .homeDepot).filter { $0.possiblePenny == true }
+        // Strongest signals first: an estimate backed by a report, a deep cut or an empty
+        // shelf comes before one that stands alone.
+        let flagged = model.byStrength(model.clearanceItems(for: .homeDepot).filter { $0.possiblePenny == true })
         if retailer == .homeDepot, !flagged.isEmpty {
             Section {
                 Label {
-                    Text("PennyCentral's estimate from each item's markdown history. Not a shopper's report and not a register scan.")
+                    Text("PennyCentral's estimate from each item's markdown history. Not a shopper's report and not a register scan. Strongest signals first.")
                 } icon: {
                     Image(systemName: PennyVerdict.Level.possiblePenny.symbol)
                         .foregroundStyle(PennyVerdict.Level.possiblePenny.color)
@@ -473,13 +514,44 @@ struct DealsScreen: View {
 
     // MARK: Refresh
 
+    /// Reads every list for the store again and then checks the tracked items and reported
+    /// pennies at it, one by one. The progress card at the top says what is being read.
     private func refreshAll() async {
-        let retailer = retailer
-        await model.refreshDeals(for: retailer)
-        await model.refreshClearance(for: retailer)
-        if retailer == .homeDepot {
-            await model.refreshLeads()
-            model.startRadar(limit: 12)
+        await model.refreshEverything(for: retailer)
+    }
+}
+
+
+/// The way into the assistant from the Deals list: what it does, or the list it last made.
+private struct AssistantEntryRow: View {
+    var list: AssistantChecklist?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "sparkles")
+                .font(.title3)
+                .foregroundStyle(.tint)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(list == nil ? "Ask AI what to check" : "Your list: \(list?.title ?? "")")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(list.map { "\($0.items.count) item\($0.items.count == 1 ? "" : "s") to check. Tap to open." }
+                     ?? "Name a kind of item and get a list to walk the store with.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
         }
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
     }
 }

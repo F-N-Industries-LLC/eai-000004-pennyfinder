@@ -80,6 +80,11 @@ struct RootView: View {
             // nothing from the network.
             if model.isDemo {
                 DemoData.load(into: model)
+                #if DEBUG
+                // `PF_AI_CHECK=1` runs the assistant's exchange with Claude against canned
+                // answers (`AssistantDebug`): no key, nothing sent.
+                await AssistantDebug.runChecksIfRequested(model: model)
+                #endif
                 return
             }
             model.start()

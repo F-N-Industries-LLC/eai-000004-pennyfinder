@@ -376,6 +376,8 @@ struct LeadFilter: Codable, Hashable, Sendable {
         case newest, oldest, mostReports = "most-reports", alphabetical
         /// The app's own order: leads this store has on hand first, newest within each group.
         case inStockFirst = "in-stock"
+        /// The app's own order: the items with the most pointing to them first (`SignalRanker`).
+        case strongest
 
         var id: String { rawValue }
 
@@ -386,12 +388,16 @@ struct LeadFilter: Codable, Hashable, Sendable {
             case .mostReports: "Most reports"
             case .alphabetical: "A to Z"
             case .inStockFirst: "In stock at my store first"
+            case .strongest: "Strongest signals first"
             }
         }
 
+        /// True for an order the app applies itself, on top of the list's newest-first.
+        var isAppOrder: Bool { self == .inStockFirst || self == .strongest }
+
         /// What the list itself is asked to sort by.
         var siteValue: String {
-            self == .inStockFirst ? Sort.newest.rawValue : rawValue
+            isAppOrder ? Sort.newest.rawValue : rawValue
         }
     }
 

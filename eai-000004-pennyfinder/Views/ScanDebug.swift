@@ -34,6 +34,10 @@ import UIKit
 ///                                 ask     camera access not asked yet
 ///                                 picker  the photo picker's sheet up over the tag camera;
 ///                                         prints whether the camera rests under it
+///   PF_SCAN_SCROLL=result|<section>  barcode mode, one pane: starts the page scrolled to the
+///                                 result (or to a section of it: price, store, location,
+///                                 signals, numbers, actions…), which takes the camera off
+///                                 screen, and prints whether the scanner is resting
 ///   PF_SCAN_NOTICE=shelftag|same|different  shows that barcode-mode notice over the result
 ///   PF_SCAN_PREVIEW=<file in Documents>     stands in for the live camera picture, so the
 ///                                 capture controls can be seen on a device without a camera
@@ -46,6 +50,9 @@ enum ScanDebug {
     private static let environment = ProcessInfo.processInfo.environment
 
     static var mode: ScanMode? { environment["PF_SCAN"].flatMap(ScanMode.init(rawValue:)) }
+
+    /// `PF_SCAN_SCROLL`: the part of the barcode page to start scrolled to.
+    static var scrollTarget: String? { environment["PF_SCAN_SCROLL"] }
 
     /// Writes the `PF_SCAN` mode to the saved setting the first time it is asked, and never
     /// again: the screen is rebuilt often, and the option must not undo a mode the user (or

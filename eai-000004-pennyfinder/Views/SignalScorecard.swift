@@ -9,6 +9,8 @@ struct SignalScorecard: View {
     var isTracked: Bool
     /// False when the item has no number to track it by; the manual rows are then read-only.
     var canToggle = true
+    /// How the signals add up against other items', when the caller worked it out.
+    var strength: SignalStrength?
     var onToggle: (ManualSignal) -> Void
 
     /// The scroll target of a row, by the signal's ID (`StackSignal.id`).
@@ -22,6 +24,16 @@ struct SignalScorecard: View {
             title: "Signals: \(SignalStack.metCount(signals)) of \(signals.count)",
             subtitle: SignalStack.verdict(signals, retailer: retailer)
         ) {
+            if let strength {
+                // The same meter the list rows carry, with everything it is made of.
+                VStack(alignment: .leading, spacing: 3) {
+                    SignalMeter(strength: strength, highlightLimit: 6)
+                    Text("Signals do not count the same. The meter weighs them, so two items can be compared: it is not a chance of anything.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Text("Signals are reasons to test. The register scan is the only proof.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -92,6 +104,10 @@ private struct SignalRow: View {
                 Text(signal.detail)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                // How much this one counts when it is met, so the rows can be told apart.
+                Text(SignalRanker.weightLabel(for: signal))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(signal.state == .met ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
             }
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
@@ -101,7 +117,7 @@ private struct SignalRow: View {
         .contentShape(.rect)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(signal.title)
-        .accessibilityValue("\(stateText). \(signal.detail)")
+        .accessibilityValue("\(stateText). \(signal.detail) \(SignalRanker.weightLabel(for: signal)).")
     }
 
     private var symbol: String {

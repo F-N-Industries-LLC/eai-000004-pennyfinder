@@ -22,7 +22,7 @@ struct ClearanceListSections: View {
         let status = status
         let all = status.items
         let filter = model.clearance.filter(for: retailer)
-        let shown = filter.apply(to: all)
+        let shown = filter.apply(to: all, strength: { model.strength(of: $0).score })
         let nearby = filter.applyToNearby(status.nearby)
         // The sources line closes the whole list: under the nearby section when there is one.
         let footerOnList = nearby.isEmpty

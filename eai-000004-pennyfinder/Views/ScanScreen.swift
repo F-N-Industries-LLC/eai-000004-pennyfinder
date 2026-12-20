@@ -40,6 +40,9 @@ struct ScanScreen: View {
     @State private var visible = false
     @State private var access = ScanCamera.access
     @FocusState private var typing: Bool
+    /// The barcode camera's picture is on screen. Scrolled away to read a result, it is not,
+    /// and the scanner rests until it is brought back.
+    @State private var cameraOnScreen = true
 
     /// The lookup made by scanning a shelf tag's own barcode. Kept by record, not by code: the
     /// same SKU typed in, or looked up from a tag result, is not a scan of the tag's barcode.
@@ -171,9 +174,37 @@ struct ScanScreen: View {
 
     // MARK: Capture pane
 
-    /// The capture pane also holds the result, which scrolls by itself (one pane only).
+    /// The capture pane also holds a result that scrolls by itself: a tag's, in one pane.
     private var captureHoldsResult: Bool {
-        !layout.twoPane && (mode == .barcode || shownTag != nil)
+        !layout.twoPane && mode == .tag && shownTag != nil
+    }
+
+    /// One pane, barcode mode: the camera, the number field and the item found are one page
+    /// that scrolls as a whole, so the item can be read to its end.
+    private var pageScrollsWhole: Bool {
+        !layout.twoPane && mode == .barcode
+    }
+
+    /// Row IDs the barcode page can be scrolled to.
+    private enum Anchor {
+        static let top = "scan-top"
+        static let result = "scan-result"
+    }
+
+    /// The scanner rests while this tab is hidden, a code is being looked up, a number is
+    /// being typed, or the camera's picture has been scrolled off the screen.
+    static func barcodeScannerRests(isLive: Bool, lookingUp: Bool, typing: Bool, cameraOnScreen: Bool) -> Bool {
+        !isLive || lookingUp || typing || !cameraOnScreen
+    }
+
+    private var scannerPaused: Bool {
+        Self.barcodeScannerRests(isLive: isLive, lookingUp: model.lookingUp != nil, typing: typing, cameraOnScreen: cameraOnScreen)
+    }
+
+    /// The camera's height on the scrolling page: about a third of the window, within limits
+    /// that keep the number field and the start of the result on the first screen.
+    static func cameraHeight(viewport: CGFloat) -> CGFloat {
+        min(260, max(150, viewport * 0.34))
     }
 
     /// The capture pane. When it holds nothing that scrolls by itself, the whole pane scrolls
@@ -182,7 +213,9 @@ struct ScanScreen: View {
     /// be pushed under the title or off the bottom. With room to spare the camera fills it.
     private var capture: some View {
         GeometryReader { proxy in
-            if captureHoldsResult {
+            if pageScrollsWhole {
+                barcodePage(viewport: proxy.size)
+            } else if captureHoldsResult {
                 captureStack
                     .frame(width: proxy.size.width, height: proxy.size.height)
             } else {
@@ -194,6 +227,112 @@ struct ScanScreen: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollDismissesKeyboard(.interactively)
             }
+        }
+    }
+
+    /// The barcode page in one pane. Everything is in one scroll view: scrolling down to read
+    /// the item takes the camera off the screen, which rests the scanner (it would otherwise
+    /// go on reading whatever the phone is pointed at), and a pill offers the way back.
+    private func barcodePage(viewport: CGSize) -> some View {
+        ScrollViewReader { scroller in
+            ScrollView {
+                VStack(spacing: 0) {
+                    StoreBanner()
+                        .padding(.horizontal)
+                        .padding(.top, 10)
+                        .id(Anchor.top)
+
+                    ScanModePicker(mode: $mode)
+                        .padding(.horizontal)
+                        .padding(.vertical, 10)
+
+                    barcodeCamera
+                        .frame(maxWidth: .infinity)
+                        .frame(height: Self.cameraHeight(viewport: viewport.height))
+                        .clipShape(.rect(cornerRadius: 16))
+                        .padding(.horizontal)
+                        // Half the picture gone is the camera gone: nobody aims with a sliver.
+                        .onScrollVisibilityChange(threshold: 0.5) { visible in
+                            cameraOnScreen = visible
+                            if !visible { switchTorch(false) }
+                        }
+                    entry
+                        .padding()
+                    Divider()
+                    barcodeResultInline(viewport: viewport)
+                        .id(Anchor.result)
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .environment(\.hostScrollProxy, scroller)
+            .overlay(alignment: .bottom) {
+                if !cameraOnScreen, cameraAccess == .ready {
+                    ScanPausedPill {
+                        withAnimation(.snappy) { scroller.scrollTo(Anchor.top, anchor: .top) }
+                    }
+                    .padding(.bottom, 10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.snappy, value: cameraOnScreen)
+            .onDisappear { cameraOnScreen = true }
+            #if DEBUG
+            .task {
+                // `PF_SCAN_SCROLL=<section>` starts the page scrolled to a part of the result,
+                // which takes the camera off screen: the paused pill and a resting scanner.
+                guard let target = ScanDebug.scrollTarget else { return }
+                for _ in 0..<2 {
+                    try? await Task.sleep(for: .milliseconds(1200))
+                    if let section = DetailSection(rawValue: target) {
+                        scroller.scrollTo(section, anchor: .top)
+                    } else {
+                        scroller.scrollTo(Anchor.result, anchor: .top)
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(600))
+                print("PF_SCAN_SCROLL \(target): camera on screen \(cameraOnScreen), scanner resting \(scannerPaused)")
+            }
+            #endif
+        }
+    }
+
+    /// The result on the scrolling page: the item's page set into this one, or a short
+    /// message with room around it.
+    @ViewBuilder
+    private func barcodeResultInline(viewport: CGSize) -> some View {
+        if let record = model.latest {
+            notices(for: record)
+            if let snapshot = record.snapshot {
+                ProductDetailView(
+                    item: DetailItem(lead: model.lead(matching: snapshot), snapshot: pageSnapshot(snapshot, for: record)),
+                    embedded: true
+                )
+                .id(record.id)
+            } else {
+                PanePlaceholder(
+                    title: "Nothing found",
+                    message: record.failure ?? "No product matched \(record.code).",
+                    symbol: "magnifyingglass"
+                )
+                .frame(minHeight: 260)
+            }
+        } else if let code = model.lookingUp {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("Checking \(code) at \(model.activeStore?.title ?? model.activeRetailer.shortName)…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding()
+            .frame(maxWidth: .infinity, minHeight: 220)
+        } else {
+            PanePlaceholder(
+                title: "Scan an item",
+                message: "The price, stock and aisle for your store appear here. Scroll down to read it; the camera rests while it is off screen.",
+                symbol: "barcode.viewfinder"
+            )
+            .frame(minHeight: 260)
         }
     }
 
@@ -209,18 +348,19 @@ struct ScanScreen: View {
 
             switch mode {
             case .barcode:
+                // Two panes: the camera has the pane, and the result has the other one. (One
+                // pane is `barcodePage`.) The pane scrolls when it is short, so the camera can
+                // leave the screen here too, and the scanner rests when it does.
                 barcodeCamera
                     .frame(maxWidth: .infinity)
-                    // One pane: a notice over the result takes its room from the camera.
-                    .frame(minHeight: 130, maxHeight: layout.twoPane ? .infinity : (latestHasNotice ? 130 : 220))
+                    .frame(minHeight: 130, maxHeight: .infinity)
                     .clipShape(.rect(cornerRadius: 16))
                     .padding(.horizontal)
+                    .onScrollVisibilityChange(threshold: 0.5) { visible in
+                        cameraOnScreen = visible
+                    }
                 entry
                     .padding()
-                if !layout.twoPane {
-                    Divider()
-                    barcodeResult
-                }
             case .tag:
                 if shownTag != nil {
                     if layout.twoPane {
@@ -285,7 +425,7 @@ struct ScanScreen: View {
         case .ready:
             ZStack(alignment: .bottom) {
                 livePicture {
-                    BarcodeScannerView(isPaused: !isLive || model.lookingUp != nil || typing) { code in
+                    BarcodeScannerView(isPaused: scannerPaused) { code in
                         Task { await lookUp(code) }
                     }
                 }
@@ -1036,5 +1176,26 @@ struct ScanNotice: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(color.opacity(0.12), in: .rect(cornerRadius: 12))
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// Shown over the barcode page while its camera is scrolled off the screen: the scanner is
+/// resting, and one tap brings the camera back.
+struct ScanPausedPill: View {
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("Scanning paused · Back to camera", systemImage: "pause.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .background(.regularMaterial, in: .capsule)
+                .overlay(Capsule().strokeBorder(.quaternary))
+                .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Scanning is paused while the camera is off screen")
+        .accessibilityHint("Scrolls back to the camera")
     }
 }

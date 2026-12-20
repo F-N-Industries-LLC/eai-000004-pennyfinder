@@ -238,6 +238,9 @@ struct SnapshotRow: View {
                 Text(snapshot.title)
                     .font(.subheadline.weight(.medium))
                     .rowTitleLines()
+                if let number = ItemNumberChip.number(sku: model.storeSKU(snapshot: snapshot, lead: lead), upc: snapshot.upc, pageID: snapshot.itemID) {
+                    ItemNumberChip(kind: number.kind, retailer: snapshot.retailer, digits: number.digits)
+                }
                 SnapshotPriceLine(snapshot: snapshot, accent: badge.level.color)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 6) {
@@ -285,6 +288,10 @@ struct LeadRow: View {
     var check: ProductSnapshot?
     /// The user's state, so reports from it can be called out.
     var homeState: String?
+    /// How the item's signals compare with the rest of the list, when the caller worked it out.
+    var strength: SignalStrength?
+    /// Set while the store's page for this item is being read.
+    var isChecking = false
     var now: Date = .now
 
     var body: some View {
@@ -294,6 +301,8 @@ struct LeadRow: View {
                 Text(check?.title ?? lead.title)
                     .font(.subheadline.weight(.medium))
                     .rowTitleLines()
+                // The number on the shelf tag, on the front of the row for comparing in the aisle.
+                ItemNumberChip(kind: .storeSKU, retailer: lead.retailer, digits: lead.sku)
                 Text("Reported \(Money.centsText(lead.pennyCents ?? 1))")
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
@@ -311,13 +320,14 @@ struct LeadRow: View {
                         // page: $4…", losing the one number the line is there for.
                         .fixedSize(horizontal: false, vertical: true)
                     StockText(snapshot: check)
-                } else {
-                    Text("Not checked at your store yet · SKU \(lead.sku)")
+                } else if !isChecking {
+                    Text("Not checked at your store yet")
                         .font(.caption)
-                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if isChecking { CheckingNowLabel() }
+                if let strength, strength.isWorthShowing { SignalMeter(strength: strength) }
             }
             .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             Spacer(minLength: 0)
@@ -382,6 +392,12 @@ struct WatchRow: View {
                 Text(entry.snapshot?.title ?? entry.title)
                     .font(.subheadline.weight(.medium))
                     .rowTitleLines()
+                if let number = ItemNumberChip.number(
+                    sku: model.storeSKU(snapshot: entry.snapshot, trackedCode: entry.code),
+                    upc: entry.snapshot?.upc, pageID: entry.snapshot?.itemID ?? entry.pageID ?? entry.code
+                ) {
+                    ItemNumberChip(kind: number.kind, retailer: entry.retailer, digits: number.digits)
+                }
                 if let change = log.unseenChange {
                     // A dot in the app's accent marks a price change not yet looked at.
                     Label(Self.unseenText(change, retailer: entry.retailer), systemImage: "circle.fill")
@@ -420,12 +436,15 @@ struct WatchRow: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                } else {
+                } else if !isChecking {
                     Text("Not checked at your store yet")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if isChecking { CheckingNowLabel() }
+                let strength = model.strength(of: entry)
+                if strength.isWorthShowing { SignalMeter(strength: strength) }
             }
             .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             Spacer(minLength: 0)
@@ -433,6 +452,9 @@ struct WatchRow: View {
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }
+
+    /// The store's page for this item is being read now (`RefreshActivity`).
+    private var isChecking: Bool { model.activity.isChecking(tracked: entry.id) }
 
     @ViewBuilder
     private func price(_ snapshot: ProductSnapshot, log: TrackLog) -> some View {
@@ -533,7 +555,7 @@ struct StockText: View {
         if snapshot.isThirdPartyRecord {
             // Worded as what the record lists, in the secondary color: never "N here".
             if let stock = snapshot.stock {
-                return stock > 0 ? "Record lists \(stock) on hand" + (place.map { " · \($0)" } ?? "") : "Record lists none on hand"
+                return (stock > 0 ? "Record lists \(stock) on hand" : "Record lists none on hand") + (place.map { " · \($0)" } ?? "")
             }
             if let note = snapshot.stockNote?.nilIfBlank {
                 return "Record says " + note.prefix(1).lowercased() + note.dropFirst() + (place.map { " · \($0)" } ?? "")
@@ -541,7 +563,9 @@ struct StockText: View {
             return place.map { "Record lists \($0)" }
         }
         if let stock = snapshot.stock {
-            return stock > 0 ? "\(stock) here" + (place.map { " · \($0)" } ?? "") : "0 on hand"
+            // None on hand keeps its place: for an item still priced, its shelf spot is
+            // where a missed one would be.
+            return (stock > 0 ? "\(stock) here" : "0 on hand") + (place.map { " · \($0)" } ?? "")
         }
         return snapshot.stockNote ?? place
     }
@@ -654,6 +678,11 @@ struct StoreBanner: View {
             return "You're here · \(store.street)"
         }
         var parts: [String] = []
+        // The user chose this store while the phone is in another: say so, so a price for
+        // somewhere else is never taken for this building's.
+        if model.isOverridingAtStore, let here = model.atStore, here.retailer == store.retailer {
+            parts.append("Your choice, not the store you're in")
+        }
         if let distance = model.distance(to: store) {
             parts.append(DistanceText.miles(distance))
         }
@@ -691,4 +720,19 @@ private struct RowTitleLines: ViewModifier {
 
 extension View {
     func rowTitleLines() -> some View { modifier(RowTitleLines()) }
+}
+
+/// "Checking at your store now…", on the row of the item whose page is being read.
+struct CheckingNowLabel: View {
+    var body: some View {
+        HStack(spacing: 6) {
+            ProgressView()
+                .controlSize(.mini)
+            Text("Checking at your store now…")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tint)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
 }

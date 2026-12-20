@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The parts of the item page, in the order they appear. Used as scroll targets.
 enum DetailSection: String, CaseIterable, Sendable {
-    case price, store, tracking, signals, why, numbers, confirm, actions, register, nearby, resale
+    case price, store, location, tracking, signals, why, numbers, confirm, actions, register, nearby, resale
     // Parts of the tracking section.
     case shelfTag = "tag", note, reminder
 }
@@ -327,4 +327,10 @@ private struct DetailReminderTarget: View {
             TrackerUncheckedItemView(watchedID: watchedID) { dismiss() }
         }
     }
+}
+
+extension EnvironmentValues {
+    /// The scroll view of a page that holds an embedded item page (`ProductDetailView.embedded`),
+    /// so the item page can still bring one of its sections into view.
+    @Entry var hostScrollProxy: ScrollViewProxy?
 }

@@ -5,7 +5,12 @@ import SwiftUI
 struct ProductDetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.isDetailLaunchTarget) private var isLaunchTarget
+    /// The scroll view of the page this one is set into, when it is embedded.
+    @Environment(\.hostScrollProxy) private var hostScroll
     var item: DetailItem
+    /// The page is part of a longer page that does the scrolling (the Scan tab's result under
+    /// the camera). It then brings no scroll view and no title of its own.
+    var embedded = false
     @State private var rechecking = false
     @State private var recheckError: String?
     @State private var refreshed: ProductSnapshot?
@@ -67,8 +72,52 @@ struct ProductDetailView: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
+        Group {
+            if embedded, let hostScroll {
+                page(scroll: hostScroll)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        page(scroll: proxy)
+                    }
+                    .defaultScrollAnchor(DetailLaunchOptions.current.startsAtEnd ? .bottom : .top)
+                    .scrollDismissesKeyboard(.interactively)
+                }
+                .navigationTitle(item.retailer.shortName)
+                .navigationBarTitleDisplayMode(.inline)
+            }
+        }
+        .sheet(isPresented: $registerOpen) {
+            RegisterOutcomeSheet(subject: registerSubject, memoryKey: item.id)
+        }
+        .onChange(of: registerOpen) { _, open in
+            // Not reached when the page itself is taken away with the sheet still open, which
+            // is what a change of layout does. Then the next page for this item reopens it.
+            if open {
+                DetailPageMemory.shared.registerOpened(for: item.id)
+            } else {
+                DetailPageMemory.shared.registerClosed(for: item.id)
+            }
+        }
+        .onAppear {
+            if DetailPageMemory.shared.shouldReopenRegister(for: item.id) { registerOpen = true }
+        }
+        .onAppear(perform: recordVisit)
+        // A PennyCentral record read from the Finder's list alone lacks the count on hand,
+        // shelf location and check time. Opening it reads its own page, once (`recordDetail`).
+        .task(id: item.id) {
+            guard refreshed == nil, let record = item.snapshot,
+                  let detailed = await model.recordDetail(for: record), refreshed == nil else { return }
+            refreshed = detailed
+        }
+        #if DEBUG
+        // Fallback for `PF_DETAIL` should the hook on the root view ever go missing.
+        .modifier(DetailLaunchHook())
+        #endif
+    }
+
+    /// The page's sections, scrolled by `scroll`: the page's own scroll view, or its host's.
+    private func page(scroll proxy: ScrollViewProxy) -> some View {
                 VStack(alignment: .leading, spacing: 18) {
                     header
                     DetailPriceBlock(snapshot: snapshot, lead: lead, retailer: item.retailer,
@@ -79,6 +128,8 @@ struct ProductDetailView: View {
                             .id(DetailSection.store)
                         notesBlock(snapshot)
                     }
+                    WhereToLookCard(snapshot: snapshot, lead: lead, retailer: item.retailer, title: snapshot?.title ?? item.title)
+                        .id(DetailSection.location)
                     if let entry = model.watched(for: current) {
                         DetailTrackingSection(entry: entry, unseen: unseen, pageWasCents: snapshot?.wasCents)
                             .id(DetailSection.tracking)
@@ -88,6 +139,7 @@ struct ProductDetailView: View {
                         retailer: item.retailer,
                         isTracked: model.isWatching(current),
                         canToggle: canTrack,
+                        strength: model.strength(for: current),
                         onToggle: toggle
                     )
                     .id(DetailSection.signals)
@@ -109,9 +161,6 @@ struct ProductDetailView: View {
                 .padding()
                 .frame(maxWidth: 640, alignment: .leading)
                 .frame(maxWidth: .infinity)
-            }
-            .defaultScrollAnchor(DetailLaunchOptions.current.startsAtEnd ? .bottom : .top)
-            .scrollDismissesKeyboard(.interactively)
             .onChange(of: sectionToReveal) { _, section in
                 guard let section else { return }
                 sectionToReveal = nil
@@ -143,36 +192,6 @@ struct ProductDetailView: View {
                 proxy.scrollTo(section, anchor: .top)
             }
             #endif
-        }
-        .navigationTitle(item.retailer.shortName)
-        .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $registerOpen) {
-            RegisterOutcomeSheet(subject: registerSubject, memoryKey: item.id)
-        }
-        .onChange(of: registerOpen) { _, open in
-            // Not reached when the page itself is taken away with the sheet still open, which
-            // is what a change of layout does. Then the next page for this item reopens it.
-            if open {
-                DetailPageMemory.shared.registerOpened(for: item.id)
-            } else {
-                DetailPageMemory.shared.registerClosed(for: item.id)
-            }
-        }
-        .onAppear {
-            if DetailPageMemory.shared.shouldReopenRegister(for: item.id) { registerOpen = true }
-        }
-        .onAppear(perform: recordVisit)
-        // A PennyCentral record read from the Finder's list alone lacks the count on hand,
-        // shelf location and check time. Opening it reads its own page, once (`recordDetail`).
-        .task(id: item.id) {
-            guard refreshed == nil, let record = item.snapshot,
-                  let detailed = await model.recordDetail(for: record), refreshed == nil else { return }
-            refreshed = detailed
-        }
-        #if DEBUG
-        // Fallback for `PF_DETAIL` should the hook on the root view ever go missing.
-        .modifier(DetailLaunchHook())
-        #endif
     }
 
     /// Notes what changed since the last visit, then marks the item as seen.

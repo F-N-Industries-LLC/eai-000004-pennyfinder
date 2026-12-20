@@ -116,6 +116,8 @@ private struct SavedState: Codable {
     /// the list they were checked from.
     var radarStore: String?
     var radarLeadsRead: Date?
+    /// The user's choice of another store while standing in one (see `StoreOverride`).
+    var storeOverride: StoreOverride?
 
     /// What could not be read, in the user's words. Not saved.
     var lost: [String] = []
@@ -123,7 +125,7 @@ private struct SavedState: Codable {
     enum CodingKeys: String, CodingKey {
         case listingVersion, activeRetailer, selected, pinned, pinnedStores, storeIdentities, deals, leads
         case leadsUpdated, leadFilter, leadsKey, leadsTotal, leadCities, leadChecks, watchlist, history
-        case leadTries, trackedTries, sourceTries, radarStore, radarLeadsRead
+        case leadTries, trackedTries, sourceTries, radarStore, radarLeadsRead, storeOverride
     }
 
     init() {}
@@ -184,6 +186,7 @@ private struct SavedState: Codable {
         sourceTries = part(.sourceTries, nil)
         radarStore = part(.radarStore, nil)
         radarLeadsRead = part(.radarLeadsRead, nil)
+        storeOverride = part(.storeOverride, nil)
         self.lost = lost
     }
 }
@@ -242,6 +245,26 @@ struct RadarProgress: Equatable {
     var current: String
 }
 
+/// The user's choice of another store, made while the phone was standing in one.
+///
+/// Walking into a store puts that store in play without being asked. This records that the
+/// user then asked for a different one, so the next location fix leaves the choice alone.
+/// It belongs to one visit: it ends when the phone arrives at another store, when the user
+/// picks the store they are in again, or after `maxAge`, so coming back another day finds
+/// the store picked automatically as before.
+struct StoreOverride: Codable, Hashable, Sendable {
+    /// The store the phone was in when the choice was made (`Store.id`).
+    var atStoreID: String
+    var chosen: Date
+
+    static let maxAge: TimeInterval = 4 * 3600
+
+    /// A choice dated ahead of the clock (the clock was set back) does not hold.
+    func holds(now: Date = .now) -> Bool {
+        chosen <= now.addingTimeInterval(60) && now.timeIntervalSince(chosen) < Self.maxAge
+    }
+}
+
 /// App-wide state: where the user is, which store is in play, and what has been found there.
 @Observable
 final class AppModel {
@@ -255,6 +278,10 @@ final class AppModel {
     private(set) var clearance: ClearanceStore
     /// Which sites have shown a human check and are not being read.
     let gate = SiteGate.shared
+    /// What a refresh is doing, step by step and item by item, for the progress card.
+    let activity = RefreshActivity()
+    /// The shopping assistant, and the list it last made.
+    let assistant = ShoppingAssistant()
     private let clients: [Retailer: RetailerClient]
 
     // Stores
@@ -266,6 +293,12 @@ final class AppModel {
     /// the phone is at another store of that retailer, that store is used (`selected`), and
     /// the chosen one comes back when the phone leaves.
     private(set) var pinnedStores: [Retailer: Store] = [:]
+    /// The user chose another store while standing in one (`choose`). While it holds,
+    /// location does not put the store the phone is in back in place of that choice.
+    private(set) var storeOverride: StoreOverride?
+    /// The store the phone was last seen leaving, and when, so a fix that strays outside a
+    /// store for a moment is not taken for walking out and back in.
+    private var leftStore: (id: String, at: Date)?
     var activeRetailer: Retailer = .homeDepot {
         didSet {
             guard oldValue != activeRetailer else { return }
@@ -312,6 +345,8 @@ final class AppModel {
     /// The item being checked at nearby stores, and how far along it is.
     private(set) var nearbyProgress: NearbyProgress?
     private var watchTask: Task<Void, Never>?
+    /// The item-by-item end of the user's own Refresh (`refreshEverything`).
+    private var refreshTail: Task<Void, Never>?
     private(set) var radar: RadarProgress?
     private var radarTask: Task<Void, Never>?
     /// How many lookups the running radar may still make.
@@ -456,6 +491,9 @@ final class AppModel {
     /// A store that is not the one in use must be this much nearer before it takes over, so
     /// a phone halfway between two stores does not flip between them.
     static let storeSwitchMargin: CLLocationDistance = 200
+    /// A phone seen outside a store and back inside it within this long never left: a fix
+    /// that strays into the car park is not a new arrival, so nothing is picked again.
+    static let storeReentryGrace: TimeInterval = 5 * 60
 
     /// Finds stores around a place the user typed (ZIP code, city or address), for people who keep
     /// location access off or want a store somewhere else. The nearest of each retailer is chosen
@@ -488,6 +526,9 @@ final class AppModel {
                 return
             }
             searchedPlace = place
+            // Searched from inside a store: the stores found are the user's choice, and the
+            // next fix must not put the store the phone is in back in their place.
+            if let here = atStore { storeOverride = StoreOverride(atStoreID: here.id, chosen: .now) }
             atStore = nil
             await resolveNumbers()
             storeStatus = nil
@@ -558,10 +599,13 @@ final class AppModel {
 
     /// Chooses the store for each retailer from the lists held, for a phone at `fix`.
     ///
-    /// The store the phone is standing in (within `StoreLocator.atStoreRadius`) is used while
-    /// it is there, whatever was chosen. Otherwise a retailer keeps the store the user chose
-    /// by hand, or else takes the nearest, switching only when another is clearly nearer.
-    private func repick(near fix: CLLocation) {
+    /// Walking into a store (within `StoreLocator.atStoreRadius`) puts that store and its
+    /// retailer in play, whatever was chosen. That happens on arrival, not on every fix:
+    /// while the phone stays there the user may switch retailer, and may choose another
+    /// store (`choose`, after the Stores tab asks), and neither is undone by the next fix.
+    /// Otherwise a retailer keeps the store the user chose by hand, or else takes the
+    /// nearest, switching only when another is clearly nearer.
+    private func repick(near fix: CLLocation, now: Date = .now) {
         func meters(_ store: Store) -> CLLocationDistance { store.location.distance(from: fix) }
         let everything = Retailer.allCases.flatMap { nearby[$0] ?? [] }
         if let closest = everything.min(by: { meters($0) < meters($1) }), meters(closest) <= StoreLocator.atStoreRadius {
@@ -571,14 +615,28 @@ final class AppModel {
                meters(current) <= StoreLocator.atStoreRadius, meters(current) - meters(closest) < Self.storeSwitchMargin / 2 {
                 // Keep `current`.
             } else {
+                // Back inside the store just left is the same visit, not a new arrival.
+                let cameBack = leftStore.map { $0.id == closest.id && now.timeIntervalSince($0.at) < Self.storeReentryGrace } ?? false
+                let arriving = atStore?.id != closest.id && !cameBack
+                leftStore = nil
                 atStore = closest
-                selected[closest.retailer] = closest
-                activeRetailer = closest.retailer
+                // A choice made in one store says nothing about another, and does not last
+                // past the visit it was made on.
+                if let override = storeOverride, override.atStoreID != closest.id || !override.holds(now: now) {
+                    storeOverride = nil
+                }
+                if storeOverride == nil {
+                    selected[closest.retailer] = closest
+                    if arriving { activeRetailer = closest.retailer }
+                }
             }
         } else {
+            if let here = atStore { leftStore = (here.id, now) }
             atStore = nil
         }
-        for retailer in Retailer.allCases where retailer != atStore?.retailer {
+        // While the user's own choice stands in for the store the phone is in, that
+        // retailer is picked like any other: the chosen store, or else the nearest.
+        for retailer in Retailer.allCases where retailer != atStore?.retailer || storeOverride != nil {
             if let pinned = pinnedStores[retailer] {
                 // The user's own choice comes back once the phone has left another store.
                 if selected[retailer]?.id != pinned.id { selected[retailer] = withKnownNumber(pinned) }
@@ -629,9 +687,45 @@ final class AppModel {
         }
     }
 
-    /// The user picked a store by hand.
+    /// The store the phone is in, when choosing `store` would go against it and the user
+    /// has not already said, on this visit, that they want another store. The Stores tab
+    /// asks before such a choice ("You're at … Switch anyway?"). Nil when there is nothing
+    /// to ask: the phone is in no store, `store` is that store, or the user already chose
+    /// away from it.
+    func storeToConfirmLeaving(for store: Store) -> Store? {
+        guard let here = atStore, here.id != store.id, storeOverride == nil else { return nil }
+        return here
+    }
+
+    /// True while the user's own choice is in use although the phone is in another store.
+    var isOverridingAtStore: Bool {
+        guard let override = storeOverride, let here = atStore else { return false }
+        return override.atStoreID == here.id
+    }
+
+    /// Puts the store the phone is in back in play, after the user chose another.
+    func useStoreImIn() {
+        guard let here = atStore else { return }
+        storeOverride = nil
+        selected[here.retailer] = here
+        activeRetailer = here.retailer
+        save()
+        Task {
+            await resolveNumbers()
+            storeStatus = nil
+            save()
+            await autoRefresh()
+        }
+    }
+
+    /// The user picked a store by hand. Picked while the phone is in another store, the
+    /// choice stands until the phone leaves that store (see `StoreOverride`); picking the
+    /// store the phone is in ends that.
     func choose(_ store: Store) {
         let chosen = withKnownNumber(store)
+        if let here = atStore {
+            storeOverride = here.id == chosen.id ? nil : StoreOverride(atStoreID: here.id, chosen: .now)
+        }
         pinnedStores[store.retailer] = chosen
         selected[store.retailer] = chosen
         activeRetailer = store.retailer
@@ -647,7 +741,11 @@ final class AppModel {
     /// Hands store choice for a retailer back to location.
     func unpin(_ retailer: Retailer) {
         pinnedStores[retailer] = nil
-        if atStore?.retailer != retailer {
+        if let here = atStore, here.retailer == retailer {
+            // Location's pick for a retailer whose store the phone is in is that store.
+            storeOverride = nil
+            selected[retailer] = here
+        } else {
             let fix = location.location ?? searchedPlace?.location
             let nearest = fix.flatMap { fix in
                 (nearby[retailer] ?? []).min { $0.location.distance(from: fix) < $1.location.distance(from: fix) }
@@ -839,24 +937,49 @@ final class AppModel {
             loaded = true
         }
 
+        // What this pass expects to read, for the progress card. A pass with nothing due
+        // shows nothing; a user's own Refresh on show is left to report for itself.
+        let leadsDue = retailer == .homeDepot && leadsAreDue && !gate.isBlocked(.pennyCentral)
+        var plan: [RefreshActivity.StepKind] = leadsDue ? [.leads] : []
+        if let store = activeStore, let number = store.number {
+            let open = !gate.isBlocked(Site(retailer))
+            if open, dealsAreDue(for: retailer, storeNumber: number) { plan.append(.deals) }
+            if clearanceIsDue(for: store) { plan.append(.clearance) }
+            if open, !dueTracked(at: store).isEmpty { plan.append(.tracked) }
+            if retailer == .homeDepot, open, leadsDue || !leads.isEmpty,
+               leadsDue || radarLeadsRead != leadsUpdated || !StoreIdentity.same(radarStore, number) {
+                plan.append(.radar)
+            }
+        }
+        let token = plan.isEmpty || activity.isRunning ? nil : activity.begin(store: activeStore, retailer: retailer, userAsked: false, plan: plan)
+        defer { if let token { activity.end(token) } }
+        /// Reports to the card only while this pass is the run on show.
+        func report(_ change: () -> Void) { if token != nil { change() } }
+
         // The reported pennies need no store with the default "everywhere" filter, so a first
         // run without location still fills the Deals tab.
-        if retailer == .homeDepot, leadsAreDue, !gate.isBlocked(.pennyCentral) {
+        if leadsDue {
             await breathe()
+            report { activity.start(.leads) }
             await readLeads(automatic: true)
+            report { activity.finish(.leads, note: leadsNote, failed: leadsError != nil) }
         }
         guard current(), let store = activeStore, let number = store.number else { return }
         let site = Site(retailer)
 
         if !gate.isBlocked(site), dealsAreDue(for: retailer, storeNumber: number) {
             await breathe()
+            report { activity.start(.deals) }
             await readDeals(for: retailer, automatic: true)
+            report { activity.finish(.deals, note: dealsNote(for: retailer), failed: dealsError[retailer] != nil) }
         }
         guard current() else { return }
         let clearanceDue = clearanceDueSources(for: store)
         if clearanceDue.site || clearanceDue.records {
             await breathe()
+            report { activity.start(.clearance) }
             await readClearance(for: retailer, site: clearanceDue.site, records: clearanceDue.records)
+            report { activity.finish(.clearance, note: clearanceNote(for: retailer), failed: clearanceFailed(for: retailer)) }
         }
         guard current() else { return }
         if !gate.isBlocked(site), !dueTracked(at: store).isEmpty {
@@ -872,6 +995,107 @@ final class AppModel {
             await breathe()
             startRadar(limit: Self.radarRunLimit)
             await radarTask?.value
+        }
+    }
+
+    // MARK: What a step found, for the progress card
+
+    private var leadsNote: String {
+        if let error = leadsError { return error }
+        return "\(leads.count) reported \(leads.count == 1 ? "penny" : "pennies")"
+    }
+
+    private func dealsNote(for retailer: Retailer) -> String {
+        if let error = dealsError[retailer] { return error }
+        let count = deals[retailer]?.items.count ?? 0
+        return "\(count) item\(count == 1 ? "" : "s")"
+    }
+
+    private func clearanceFailed(for retailer: Retailer) -> Bool {
+        let number = selected[retailer]?.number
+        return clearance.siteError(for: retailer, storeNumber: number) != nil
+            || (retailer == .homeDepot && clearance.recordsError(storeNumber: number) != nil)
+    }
+
+    private func clearanceNote(for retailer: Retailer) -> String {
+        let number = selected[retailer]?.number
+        let count = clearanceItems(for: retailer).count
+        var parts = ["\(count) item\(count == 1 ? "" : "s")"]
+        if retailer == .homeDepot, clearance.usesRecords, let state = clearance.states[retailer], !state.records.isEmpty {
+            parts.append("\(state.records.count) PennyCentral record\(state.records.count == 1 ? "" : "s")")
+        }
+        if let error = clearance.siteError(for: retailer, storeNumber: number) { parts.append(error) }
+        if retailer == .homeDepot, let error = clearance.recordsError(storeNumber: number) { parts.append(error) }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: Refresh everything (the user asked)
+
+    /// How long after a tracked item was last read the user's own Refresh reads it again.
+    /// Short, because the user asked; not zero, so tapping Refresh twice does not read the
+    /// same pages twice.
+    static let askedTrackedAge: TimeInterval = 10 * 60
+
+    /// The user tapped Refresh or pulled a list down: every source for the retailer's store
+    /// is read again, one after another, and each step is reported to `activity`.
+    ///
+    /// Returns once the lists are read. The items that are then checked one by one (the
+    /// tracked items, and for Home Depot the reported pennies) carry on afterwards, so a
+    /// pull-to-refresh spinner is not held for them; the progress card shows each as it is read.
+    func refreshEverything(for retailer: Retailer) async {
+        if isDemo { return }
+        var plan: [RefreshActivity.StepKind] = [.deals, .clearance]
+        if retailer == .homeDepot { plan.append(.leads) }
+        let trackedDue = selected[retailer].map { dueTracked(at: $0, retryAge: Self.askedTrackedAge, maxAge: Self.askedTrackedAge) } ?? []
+        if !trackedDue.isEmpty { plan.append(.tracked) }
+        if retailer == .homeDepot { plan.append(.radar) }
+        let token = activity.begin(store: selected[retailer], retailer: retailer, userAsked: true, plan: plan)
+        let epoch = epoch
+
+        activity.start(.deals)
+        await refreshDeals(for: retailer)
+        if selected[retailer]?.number == nil {
+            activity.skip(.deals, note: "No store matched yet")
+        } else {
+            activity.finish(.deals, note: dealsNote(for: retailer), failed: dealsError[retailer] != nil)
+        }
+
+        activity.start(.clearance)
+        await refreshClearance(for: retailer)
+        if selected[retailer]?.number == nil {
+            activity.skip(.clearance, note: "No store matched yet")
+        } else {
+            activity.finish(.clearance, note: clearanceNote(for: retailer), failed: clearanceFailed(for: retailer))
+        }
+
+        if retailer == .homeDepot {
+            activity.start(.leads)
+            await refreshLeads()
+            activity.finish(.leads, note: leadsNote, failed: leadsError != nil)
+        }
+
+        // The item-by-item part runs on after this returns.
+        refreshTail?.cancel()
+        refreshTail = Task { [weak self] in
+            guard let self else { return }
+            defer { activity.end(token) }
+            guard epoch == self.epoch, !Task.isCancelled, let store = selected[retailer], store.number != nil else { return }
+            let due = Array(dueTracked(at: store, retryAge: Self.askedTrackedAge, maxAge: Self.askedTrackedAge).prefix(Self.trackedRunLimit))
+            if !due.isEmpty, watchTask == nil, !gate.isBlocked(Site(retailer)) {
+                try? await Pace.wait(Pace.betweenAutomaticLookups)
+                runTrackedChecks(due, at: store, pace: .automatic)
+                await watchTask?.value
+            }
+            guard retailer == .homeDepot, epoch == self.epoch, !Task.isCancelled else { return }
+            if gate.isBlocked(.homeDepot) {
+                activity.skip(.radar, note: "Waiting for the human check on Home Depot")
+            } else if nextLeadToCheck(at: store, skipping: []) == nil {
+                activity.skip(.radar, note: leads.isEmpty ? "No reported pennies to check" : "All checked in the last 12 hours")
+            } else {
+                try? await Pace.wait(Pace.betweenAutomaticLookups)
+                startRadar(limit: 12, userAsked: true)
+                await radarTask?.value
+            }
         }
     }
 
@@ -1164,6 +1388,7 @@ final class AppModel {
     /// only the app's own "in stock at my store first" order is applied here, on top of
     /// newest-first.
     var rankedLeads: [PennyLead] {
+        if leadFilter.sort == .strongest { return byStrength(leads) }
         guard leadFilter.sort == .inStockFirst else { return leads }
         func rank(_ lead: PennyLead) -> Int {
             guard let check = check(for: lead) else { return 1 }
@@ -1186,7 +1411,7 @@ final class AppModel {
     /// `limit` asks for; the "Check more" button starts the next run. An item whose page
     /// could not be read is remembered, so the next run moves on down the list instead of
     /// asking for the same page again. A human check ends the run.
-    func startRadar(limit: Int) {
+    func startRadar(limit: Int, userAsked: Bool = false) {
         if isDemo { return }
         guard let store = selected[.homeDepot], store.number != nil else { return }
         guard !gate.isBlocked(.homeDepot) else { return }
@@ -1198,7 +1423,9 @@ final class AppModel {
         let epoch = epoch
         radarTask = Task { [weak self] in
             guard let self else { return }
+            var token: Int?
             defer {
+                activity.itemsEnded(.radar, token: token)
                 radar = nil
                 radarTask = nil
                 save()
@@ -1214,7 +1441,12 @@ final class AppModel {
                 }
                 tried.insert(lead.id)
                 let waiting = pendingLeadCount(at: store, skipping: tried) + 1
-                radar = RadarProgress(done: done, total: min(radarBudget, done + waiting), current: lead.title)
+                let total = min(radarBudget, done + waiting)
+                radar = RadarProgress(done: done, total: total, current: lead.title)
+                let started = activity.itemStarted(
+                    .radar, itemID: lead.id, title: lead.title, done: done, total: total, store: store, userAsked: userAsked
+                )
+                token = token ?? started
                 let code = ProductCode(kind: .storeNumber, digits: lead.sku, searchTerms: [lead.sku])
                 let key = checkKey(lead, store: store)
                 do {
@@ -1223,14 +1455,18 @@ final class AppModel {
                     leadChecks[key] = snapshot
                     leadTries[key] = nil
                     noteForWatchlist(snapshot, at: store)
+                    activity.itemFinished(.radar, itemID: lead.id, outcome: .read(Self.checkSummary(snapshot)))
                 } catch is CancellationError {
+                    activity.itemFinished(.radar, itemID: lead.id, outcome: .failed("Stopped"))
                     break
                 } catch let error as ScrapeError where error.isBlocked {
                     // Home Depot's flag carries the message. Nothing more is loaded.
+                    activity.itemFinished(.radar, itemID: lead.id, outcome: .failed("The site asked for a human check"))
                     break
                 } catch {
                     // Often a delisted item. Remembered, so it is not asked for again soon.
                     leadTries[key] = .now
+                    activity.itemFinished(.radar, itemID: lead.id, outcome: .failed("Not found on homedepot.com"))
                 }
                 done += 1
             }
@@ -1256,6 +1492,56 @@ final class AppModel {
 
     func stopRadar() {
         radarTask?.cancel()
+    }
+
+    // MARK: The assistant's live checks
+
+    /// What reading one item's page for the assistant came to.
+    enum AssistantCheck {
+        case read(ProductSnapshot)
+        /// The site asked for a human check. Nothing more is loaded.
+        case blocked
+        case notFound
+        case unavailable(String)
+    }
+
+    /// Reads one item's page at the store in play, for the assistant. It is the same reading
+    /// the app makes by itself for a reported penny or a tracked item: the one most likely
+    /// page, through the same web view, and nothing at all while the site is waiting on a
+    /// human check. The caller keeps the pause between one of these and the next.
+    func assistantCheck(_ item: DetailItem) async -> AssistantCheck {
+        let retailer = item.retailer
+        // Sample data reads nothing from the network: the answer is what the sample holds.
+        if isDemo {
+            return item.snapshot.map { .read($0) } ?? .unavailable("Sample data has no store page to read.")
+        }
+        guard let store = selected[retailer], store.number != nil else { return .unavailable("No store is chosen.") }
+        guard !gate.isBlocked(Site(retailer)) else { return .blocked }
+        guard let numbers = Self.lookupNumbers(for: item) else {
+            return .unavailable("The app has no number to look this item up by.")
+        }
+        let code = item.lead.map { ProductCode(kind: .storeNumber, digits: $0.sku, searchTerms: [$0.sku]) }
+            ?? BarcodeNormalizer.normalize(numbers.code)
+        guard let code else { return .unavailable("The app has no number to look this item up by.") }
+        let epoch = epoch
+        do {
+            let snapshot = try await client(for: retailer).lookup(code, pageID: numbers.pageID, at: store, pace: .automatic)
+            guard epoch == self.epoch else { return .unavailable("The store changed while the page was being read.") }
+            if let lead = item.lead ?? lead(matching: snapshot) {
+                let key = checkKey(lead, store: store)
+                leadChecks[key] = snapshot
+                leadTries[key] = nil
+            }
+            noteForWatchlist(snapshot, at: store)
+            save()
+            return .read(snapshot)
+        } catch is CancellationError {
+            return .unavailable("Stopped.")
+        } catch let error as ScrapeError where error.isBlocked {
+            return .blocked
+        } catch {
+            return .notFound
+        }
     }
 
     // MARK: Scanning
@@ -1525,14 +1811,20 @@ final class AppModel {
     /// another store, one with no SKU or UPC, or one older than `checkMaxAge`. An item tried
     /// in the last `trackedRetryAge`, whether or not its page could be read, is left out,
     /// so each is re-checked at most once every few hours.
-    private func dueTracked(at store: Store, now: Date = .now) -> [WatchedItem] {
+    /// - Parameters:
+    ///   - retryAge: How long after a try an item is left alone.
+    ///   - maxAge: How old a reading may be before it is due again. The user's own Refresh
+    ///     passes short ages for both (`askedTrackedAge`).
+    private func dueTracked(
+        at store: Store, now: Date = .now, retryAge: TimeInterval = AppModel.trackedRetryAge, maxAge: TimeInterval = AppModel.checkMaxAge
+    ) -> [WatchedItem] {
         watchlist.filter { watched in
             guard watched.retailer == store.retailer else { return false }
-            if let tried = trackedTries[watched.id], tried <= now, now.timeIntervalSince(tried) < Self.trackedRetryAge { return false }
+            if let tried = trackedTries[watched.id], tried <= now, now.timeIntervalSince(tried) < retryAge { return false }
             guard let snapshot = watched.snapshot else { return true }
             return needsPageReading(watched)
                 || !StoreIdentity.same(snapshot.storeNumber, store.number)
-                || now.timeIntervalSince(snapshot.fetchedAt) > Self.checkMaxAge
+                || now.timeIntervalSince(snapshot.fetchedAt) > maxAge
         }
     }
 
@@ -1564,7 +1856,10 @@ final class AppModel {
         let epoch = epoch
         watchTask = Task { [weak self] in
             guard let self else { return }
+            // Each item is named on the progress card as its page is read (`RefreshActivity`).
+            var token: Int?
             defer {
+                activity.itemsEnded(.tracked, token: token)
                 watchTask = nil
                 save()
             }
@@ -1576,17 +1871,41 @@ final class AppModel {
                 }
                 guard let code = BarcodeNormalizer.normalize(watched.code) else { continue }
                 trackedTries[watched.id] = .now
+                let started = activity.itemStarted(
+                    .tracked, itemID: watched.id, title: watched.snapshot?.title ?? watched.title,
+                    done: index, total: items.count, store: store, userAsked: pace == .asked
+                )
+                token = token ?? started
                 do {
                     let snapshot = try await client(for: retailer).lookup(code, pageID: watched.pageID, at: store, pace: pace)
                     guard epoch == self.epoch else { return }
                     noteForWatchlist(snapshot, at: store)
+                    activity.itemFinished(.tracked, itemID: watched.id, outcome: .read(Self.checkSummary(snapshot)))
                 } catch let error as ScrapeError where error.isBlocked {
+                    activity.itemFinished(.tracked, itemID: watched.id, outcome: .failed("The site asked for a human check"))
+                    return
+                } catch is CancellationError {
+                    activity.itemFinished(.tracked, itemID: watched.id, outcome: .failed("Stopped"))
                     return
                 } catch {
                     // Not found, or the page did not load. The try is remembered above.
+                    activity.itemFinished(.tracked, itemID: watched.id, outcome: .failed(error.localizedDescription))
                 }
             }
         }
+    }
+
+    /// What a store page showed, in a few words, for the progress card: "$8.74 · 3 here ·
+    /// Aisle 32, Bay 004". A price the page did not show is said, not left blank.
+    static func checkSummary(_ snapshot: ProductSnapshot) -> String {
+        var parts: [String] = []
+        if snapshot.clearancePriceHidden {
+            parts.append("clearance price not shown online")
+        } else {
+            parts.append(snapshot.rowPriceText ?? "no price shown")
+        }
+        if let stock = StockText.text(for: snapshot) { parts.append(stock) }
+        return parts.joined(separator: " · ")
     }
 
     // MARK: Shelf tags
@@ -1865,6 +2184,8 @@ final class AppModel {
         selected = [:]
         atStore = nil
         pinnedStores = [:]
+        storeOverride = nil
+        leftStore = nil
         storeStatus = nil
         storeError = nil
         searchedPlace = nil
@@ -2072,6 +2393,8 @@ final class AppModel {
         sourceTries = saved.sourceTries ?? [:]
         radarStore = saved.radarStore
         radarLeadsRead = saved.radarLeadsRead
+        // A choice from an earlier visit is over; one made a moment ago still stands.
+        storeOverride = saved.storeOverride.flatMap { $0.holds() ? $0 : nil }
     }
 
     private func save() {
@@ -2100,6 +2423,7 @@ final class AppModel {
         saved.sourceTries = sourceTries
         saved.radarStore = radarStore
         saved.radarLeadsRead = radarLeadsRead
+        saved.storeOverride = storeOverride
         if let data = try? JSONEncoder().encode(saved) {
             try? data.write(to: fileURL, options: .atomic)
         }
@@ -2165,7 +2489,7 @@ final class AppModel {
     func idleForCheck() async {
         var quiet = 0
         while quiet < 3 {
-            let busy = refreshRunning || radarTask != nil || watchTask != nil || leadsLoading || !dealsLoading.isEmpty
+            let busy = refreshRunning || radarTask != nil || watchTask != nil || leadsLoading || !dealsLoading.isEmpty || activity.isRunning
                 || locating || lookingUp != nil
             quiet = busy ? 0 : quiet + 1
             try? await Task.sleep(for: .milliseconds(40))

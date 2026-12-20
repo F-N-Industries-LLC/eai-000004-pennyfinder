@@ -28,6 +28,11 @@ struct ClearanceRow: View {
                 Text(snapshot.title)
                     .font(.subheadline.weight(.medium))
                     .rowTitleLines()
+                // The number to hold against the shelf tag. A listing card often gives none,
+                // and then the row says which number it does have.
+                if let number = ItemNumberChip.number(sku: model.storeSKU(snapshot: snapshot, lead: lead), upc: snapshot.upc, pageID: snapshot.itemID) {
+                    ItemNumberChip(kind: number.kind, retailer: snapshot.retailer, digits: number.digits)
+                }
                 SnapshotPriceLine(snapshot: snapshot, accent: badge.level.color)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 6) {
@@ -81,6 +86,8 @@ struct ClearanceRow: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                let strength = model.strength(of: snapshot, lead: lead)
+                if strength.isWorthShowing { SignalMeter(strength: strength) }
             }
             .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             Spacer(minLength: 0)

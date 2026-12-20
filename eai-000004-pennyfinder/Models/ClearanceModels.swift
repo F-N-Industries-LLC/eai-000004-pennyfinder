@@ -338,6 +338,8 @@ struct ClearanceFilter: Codable, Hashable, Sendable {
 
     enum Sort: String, Codable, CaseIterable, Identifiable, Sendable {
         case biggestMarkdown, lowestPrice, biggestSaving, newestCheck, inStockFirst, aisle
+        /// The items with the most pointing to them first (`SignalRanker`).
+        case strongestSignals
 
         var id: String { rawValue }
 
@@ -349,6 +351,7 @@ struct ClearanceFilter: Codable, Hashable, Sendable {
             case .newestCheck: "Most recently checked"
             case .inStockFirst: "In stock here first"
             case .aisle: "By aisle (walk order)"
+            case .strongestSignals: "Strongest signals first"
             }
         }
     }
@@ -473,7 +476,10 @@ struct ClearanceFilter: Codable, Hashable, Sendable {
     /// item with no known clearance price last under "Lowest price", a record with no age last
     /// under "Most recently checked". The online price of a `clearancePriceHidden` item is
     /// never used to rank it.
-    func apply(to items: [ProductSnapshot], now: Date = .now) -> [ProductSnapshot] {
+    /// - Parameter strength: Each item's signal score, for "Strongest signals first". The
+    ///   filter knows only the reading; the reports and the tracking log that the score also
+    ///   draws on are the caller's. Without it that order falls back to the biggest markdown.
+    func apply(to items: [ProductSnapshot], now: Date = .now, strength: ((ProductSnapshot) -> Int)? = nil) -> [ProductSnapshot] {
         let kept = items.filter { matches($0, now: now) }
         func ordered(_ before: (ProductSnapshot, ProductSnapshot) -> Bool?) -> [ProductSnapshot] {
             kept.enumerated().sorted { lhs, rhs in
@@ -509,6 +515,14 @@ struct ClearanceFilter: Codable, Hashable, Sendable {
             return ordered { l, r in
                 let a = Self.walkKey(l), b = Self.walkKey(r)
                 return a == b ? nil : a < b
+            }
+        case .strongestSignals:
+            guard let strength else { return byKnown(\.percentOff, ascending: false) }
+            // Worked out once an item, not once a comparison.
+            let scores = Dictionary(kept.map { ($0.id, strength($0)) }, uniquingKeysWith: { first, _ in first })
+            return ordered { l, r in
+                let a = scores[l.id] ?? 0, b = scores[r.id] ?? 0
+                return a == b ? nil : a > b
             }
         }
     }

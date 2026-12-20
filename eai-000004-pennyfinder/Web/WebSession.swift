@@ -62,12 +62,50 @@ final class WebSession: NSObject, WKNavigationDelegate {
         // The web view keeps its standard in-app browser identity; the wide frame below is what
         // makes the sites lay out their full pages, with stock counts and aisle locations.
         configuration.mediaTypesRequiringUserActionForPlayback = .all
+        // A video that does start plays where it sits in the page. Without this an iPhone
+        // plays every video full screen, so an advert's player could take over the app.
+        configuration.allowsInlineMediaPlayback = true
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1180, height: 900), configuration: configuration)
         super.init()
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsLinkPreview = false
+        if site == .pennyCentral, AdBlocker.isOn { setAdBlocking(true) }
     }
+
+    // MARK: Advertising (PennyCentral's tab only)
+
+    /// The rules being compiled and added, so the first page waits for them.
+    private var adRulesTask: Task<Void, Never>?
+    private(set) var blocksAds = false
+
+    /// Turns the advert rules on or off for this tab (`AdBlocker`). Only PennyCentral's tab
+    /// has them; the retailers' tabs are left exactly as they were.
+    func setAdBlocking(_ on: Bool) {
+        guard site == .pennyCentral, on != blocksAds else { return }
+        blocksAds = on
+        #if DEBUG
+        if Self.fake != nil { return }
+        #endif
+        let controller = webView.configuration.userContentController
+        adRulesTask?.cancel()
+        if on {
+            adRulesTask = Task { @MainActor [weak self] in
+                guard let rules = await AdBlocker.ruleList(), let self, blocksAds, !Task.isCancelled else { return }
+                controller.removeAllContentRuleLists()
+                controller.add(rules)
+                #if DEBUG
+                print("PF_ADBLOCK on: \(AdBlocker.adHosts.count) hosts, \(AdBlocker.hiddenSelectors.count) selectors")
+                #endif
+            }
+        } else {
+            adRulesTask = nil
+            controller.removeAllContentRuleLists()
+        }
+    }
+
+    /// True while the tab is on show in the Browser sheet, where the user can tap it.
+    private var isOnShow: Bool { webView.superview is BrowserContainerView }
 
     // MARK: Placement
 
@@ -131,6 +169,9 @@ final class WebSession: NSObject, WKNavigationDelegate {
         }
         #endif
         park()
+        // The advert rules are in place before the first page asks for anything.
+        if !leaving { await adRulesTask?.value }
+        if !leaving { PageActivity.shared.opening(site) }
         loadState = .provisional
         mainFrameStatus = nil
         webView.load(URLRequest(url: url))
@@ -139,6 +180,7 @@ final class WebSession: NSObject, WKNavigationDelegate {
             switch loadState {
             case .committed, .finished:
                 if !leaving, takeRefusal() { throw reportBlocked() }
+                if !leaving { PageActivity.shared.reading(site) }
                 return
             case .failed(let message):
                 throw ScrapeError.unexpected("\(name) failed to load: \(message)")
@@ -221,7 +263,20 @@ final class WebSession: NSObject, WKNavigationDelegate {
            let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
            !Self.isHomeSite(url) {
             decisionHandler(.cancel)
-            UIApplication.shared.open(url)
+            // Nobody can tap a tab parked under the interface, so a "tapped link" there is
+            // a page script's doing: an advert opening itself. It goes nowhere. Only a link
+            // tapped in the Browser sheet is handed to Safari.
+            if isOnShow { UIApplication.shared.open(url) }
+            return
+        }
+        // With adverts blocked, PennyCentral's tab is also not taken to another site by the
+        // page itself (an advert's redirect) while nobody is looking at it. The app only
+        // ever sends this tab to PennyCentral's own pages.
+        if blocksAds, !isOnShow, navigationAction.targetFrame?.isMainFrame == true,
+           let url = navigationAction.request.url,
+           let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+           !Self.isHomeSite(url) {
+            decisionHandler(.cancel)
             return
         }
         decisionHandler(.allow)
@@ -401,6 +456,8 @@ final class SerialWork {
         let previous = tail
         let task = Task { @MainActor () async throws -> T in
             await previous?.value
+            // The page's work is over when the job is, whether it was read or it failed.
+            defer { PageActivity.shared.idle() }
             return try await operation()
         }
         tail = Task { _ = try? await task.value }

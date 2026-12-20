@@ -153,9 +153,11 @@ enum Pace {
 
     static func wait(_ pause: Duration) async throws {
         #if DEBUG
-        try await Task.sleep(for: pause * scale)
-        #else
-        try await Task.sleep(for: pause)
+        let pause = pause * scale
         #endif
+        // The wait is said on the progress card, so a pause never looks like a stall.
+        PageActivity.shared.pausing(for: pause)
+        defer { PageActivity.shared.pauseEnded() }
+        try await Task.sleep(for: pause)
     }
 }

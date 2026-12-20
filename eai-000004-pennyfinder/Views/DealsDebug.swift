@@ -16,7 +16,8 @@ import SwiftUI
 /// - `PF_CLEARANCE_FILTER=<key>=<value>,...` sets the Clearance filters for both retailers.
 ///   Keys: `depth` (any, early, middle, late, nearPenny, deepest), `cap` (cents: 500, 1000,
 ///   2500, 5000, 10000), `age` (any, day, threeDays, week), `source` (all, storeSite, records),
-///   `sort` (biggestMarkdown, lowestPrice, biggestSaving, newestCheck, inStockFirst, aisle),
+///   `sort` (biggestMarkdown, lowestPrice, biggestSaving, newestCheck, inStockFirst, aisle,
+///   strongestSignals),
 ///   `stock` (1), `penny` (1), `category` (as the source words it), `search` (free text).
 ///   Example: `PF_CLEARANCE_FILTER=depth=late,stock=1,sort=aisle`.
 /// - `PF_CLEARANCE_CHIPS=end` starts the filter chips scrolled to the far end of the row.
@@ -75,7 +76,8 @@ enum DealsDebug {
             return model.clearanceItems(for: .homeDepot).first { $0.possiblePenny == true }
                 .map { DetailItem(lead: model.lead(matching: $0), snapshot: $0) }
         case "clearance":
-            return model.clearance.filter(for: retailer).apply(to: model.clearanceItems(for: retailer)).first
+            return model.clearance.filter(for: retailer)
+                .apply(to: model.clearanceItems(for: retailer), strength: { model.strength(of: $0).score }).first
                 .map { DetailItem(lead: model.lead(matching: $0), snapshot: $0) }
         default:
             return nil
