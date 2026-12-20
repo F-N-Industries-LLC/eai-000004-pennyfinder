@@ -331,6 +331,53 @@ enum AssistantDebug {
     }
 }
 
+extension AssistantDebug {
+    /// `PF_AI_LIVE=1` (with `PF_DEMO=1`) sends the assistant's real requests to Anthropic over
+    /// the network, with a key that is not one. It shows that the app reaches the API and
+    /// reads what comes back. The only data sent is the invented sample data, and with no
+    /// working key nothing can be spent. It prints `PF_AI_LIVE` lines, ending in `done`.
+    ///
+    /// It cannot show a whole exchange: that takes a real key, which only the app's owner
+    /// has, entered in the app.
+    static func runLiveCheckIfRequested(model: AppModel) async {
+        guard environment["PF_AI_LIVE"] != nil, model.isDemo else { return }
+        let assistant = model.assistant
+        let placeholder = "sk-ant-not-a-key-" + String(repeating: "0", count: 40)
+        let wire: ClaudeClient.Transport = { request in
+            let (data, response) = try await ClaudeClient.network(request)
+            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let type = (object?["error"] as? [String: Any])?["type"] as? String
+            let headers = (request.allHTTPHeaderFields ?? [:]).keys.sorted().joined(separator: ",")
+            print("PF_AI_LIVE wire | \(request.httpMethod ?? "") \(request.url?.host ?? "")\(request.url?.path ?? "")"
+                + " | headers \(headers) | sent \(request.httpBody?.count ?? 0) bytes"
+                + " | status \(response.statusCode) | error \(type ?? "none")")
+            return (data, response)
+        }
+
+        // The key check the settings run when a key is saved.
+        let found = await ClaudeClient(apiKey: placeholder, transport: wire).check(model: .opus)
+        print("PF_AI_LIVE key check | \(found)")
+
+        // A request, through the assistant's own code.
+        assistant.clear()
+        assistant.keyOverride = placeholder
+        assistant.forcesClaude = true
+        assistant.transport = wire
+        assistant.ask("Tools", model: model, retailer: .homeDepot)
+        var waited = 0
+        while assistant.isWorking, waited < 1200 {
+            try? await Task.sleep(for: .milliseconds(25))
+            waited += 1
+        }
+        print("PF_AI_LIVE ask | working \(assistant.isWorking) | needsKey \(assistant.needsKey) | failure \(assistant.failure ?? "none")")
+        assistant.transport = ClaudeClient.network
+        assistant.keyOverride = nil
+        assistant.forcesClaude = false
+        assistant.clear()
+        print("PF_AI_LIVE done")
+    }
+}
+
 extension ShoppingAssistant {
     /// Puts the assistant in a state for a screenshot.
     func showSample(steps: [Step] = [], failure: String? = nil, needsKey: Bool = false, request: String) {

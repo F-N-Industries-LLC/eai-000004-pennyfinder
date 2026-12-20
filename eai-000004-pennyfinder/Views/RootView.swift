@@ -84,6 +84,9 @@ struct RootView: View {
                 // `PF_AI_CHECK=1` runs the assistant's exchange with Claude against canned
                 // answers (`AssistantDebug`): no key, nothing sent.
                 await AssistantDebug.runChecksIfRequested(model: model)
+                // `PF_AI_LIVE=1` sends the assistant's requests to Anthropic with a key that
+                // is not one, to show the app reaches the API. Sample data only.
+                await AssistantDebug.runLiveCheckIfRequested(model: model)
                 // `PF_REFRESH_SAMPLE=running|done` shows a refresh part-way through, or just
                 // over, with the tracked items as the ones checked. Nothing is read.
                 if let state = ProcessInfo.processInfo.environment["PF_REFRESH_SAMPLE"] {
