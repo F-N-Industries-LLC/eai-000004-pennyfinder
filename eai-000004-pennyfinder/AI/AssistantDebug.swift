@@ -208,6 +208,10 @@ enum AssistantDebug {
         check("search: paging", catalog.search(.init(limit: 1, offset: 1)).items.first?.id == everything.items.dropFirst().first?.id)
         let ranked = ShoppingAssistant.rank(request: "Best things to check here", catalog: catalog, maker: .sample)
         check("on-device list", (ranked.list?.items.count ?? 0) > 0, ranked.reply ?? "")
+        if var plain = ranked.list {
+            for at in plain.items.indices { plain.items[at].priority = .then }
+            check("list: with nothing to check first, the group is not headed \"Then\"", plain.byPriority.map(\.heading) == ["Check these"])
+        }
         check("on-device list: keywords", ShoppingAssistant.keywords(in: "Best lighting deals at my store, please") == ["lighting"])
         guard everything.items.count >= 2 else { return }
         let first = everything.items[0], second = everything.items[1]
@@ -264,6 +268,7 @@ enum AssistantDebug {
         check("exchange: a list came back", list != nil, assistant.failure ?? assistant.reply ?? "nothing")
         check("exchange: unknown and repeated ids dropped", list?.items.map(\.id) == [first.id, second.id], "\(list?.items.map(\.id) ?? [])")
         check("exchange: priorities", list?.items.map(\.priority) == [.first, .ifTime])
+        check("exchange: group headings", list?.byPriority.map(\.heading) == ["Check first", "If there's time"])
         check("exchange: blank tip dropped", list?.tips == ["Go early."])
         check("exchange: made by Claude", list?.maker == .claude(AssistantModelChoice.opus.name))
         check("exchange: usage added up", list?.usage?.total == 3 * 1350, "\(list?.usage?.total ?? -1)")

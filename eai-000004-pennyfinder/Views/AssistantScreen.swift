@@ -11,6 +11,8 @@ struct AssistantScreen: View {
     @State private var ticked: Set<String> = []
     @State private var showingSettings = AssistantScreen.launchSettings
     @State private var hasKey = AssistantScreen.keyIsSaved()
+    /// A store picked here while the phone is in another one, waiting on the user's answer.
+    @State private var switching: StoresScreen.StoreSwitch?
     @FocusState private var typing: Bool
 
     enum Grouping: String, CaseIterable, Identifiable {
@@ -58,6 +60,16 @@ struct AssistantScreen: View {
             List {
                 Section {
                     StoreBanner()
+                    storeMenu
+                }
+                // Another store's lists are read when it is picked. Until they are in, a
+                // list made here would be short of them.
+                if model.activity.isRunning, !assistant.isWorking, assistant.checklist == nil {
+                    Section {
+                        RefreshProgressCard()
+                    } footer: {
+                        Text("A list asked for now is made from what has been read so far.")
+                    }
                 }
                 if let list = assistant.checklist {
                     result(list)
@@ -88,13 +100,68 @@ struct AssistantScreen: View {
             }
             // Another retailer's store is another set of items: the list in hand is for the
             // store it was made at, so it is put away.
+            .onChange(of: model.activeStore?.id) {
+                if !assistant.isWorking { assistant.clear() }
+                ticked = []
+            }
             .onChange(of: model.activeRetailer) {
                 if !assistant.isWorking { assistant.clear() }
                 ticked = []
             }
+            .alert(
+                switching.map { "You're at \($0.here.title)" } ?? "",
+                isPresented: Binding(get: { switching != nil }, set: { if !$0 { switching = nil } }),
+                presenting: switching
+            ) { change in
+                Button("Switch to \(change.to.title)") { model.choose(change.to) }
+                Button("Stay with this store", role: .cancel) {}
+            } message: { change in
+                Text(StoresScreen.switchMessage(change))
+            }
             #if DEBUG
             .task { await AssistantDebug.runLaunchHook(model: model) }
             #endif
+        }
+    }
+
+    // MARK: Which store
+
+    /// The stores a list can be asked for: those found near the user, for the retailer on
+    /// show. Picking one puts it in play for the whole app, as picking it in the Stores tab
+    /// does, and its lists are read.
+    private var stores: [Store] { Array((model.nearby[retailer] ?? []).prefix(6)) }
+
+    @ViewBuilder
+    private var storeMenu: some View {
+        let stores = stores
+        if stores.count > 1 {
+            Menu {
+                ForEach(stores) { store in
+                    Button {
+                        pick(store)
+                    } label: {
+                        if store.id == model.activeStore?.id {
+                            Label(store.title, systemImage: "checkmark")
+                        } else {
+                            Text(store.title)
+                        }
+                    }
+                }
+            } label: {
+                Label("Ask about another store", systemImage: "arrow.left.arrow.right")
+            }
+            // Sample data shows invented stores and lets none be chosen, as in the Stores tab.
+            .disabled(assistant.isWorking || (model.isDemo && !StoresScreen.allowsSampleStoreChoice))
+        }
+    }
+
+    /// The same question the Stores tab asks when the phone is in another store.
+    private func pick(_ store: Store) {
+        guard store.id != model.activeStore?.id else { return }
+        if let here = model.storeToConfirmLeaving(for: store) {
+            switching = StoresScreen.StoreSwitch(here: here, to: store)
+        } else {
+            model.choose(store)
         }
     }
 
