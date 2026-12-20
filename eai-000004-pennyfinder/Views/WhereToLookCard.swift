@@ -143,14 +143,30 @@ struct WhereToLookCard: View {
         }
     }
 
-    /// Why there is no floor plan. Said once, where a shopper would look for one.
+    /// Why there is no floor plan, and the way to one. Home Depot draws its store map only in
+    /// its own app, so the card offers the item's page: with that app installed the link
+    /// opens there, where the map is, and otherwise in the browser.
     @ViewBuilder
     private var mapNote: some View {
         if retailer == .homeDepot {
-            Text("Home Depot's store map is only in its own app, not on a public page, so CentSeeker shows the aisle and bay instead.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if let url = snapshot?.url, snapshot?.isThirdPartyRecord != true {
+                Link(destination: url) {
+                    Label("See it on Home Depot's store map", systemImage: "map")
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityHint("Opens the item in the Home Depot app, or on homedepot.com")
+                Text("The store map is in Home Depot's own app, not on a public page. This opens the item there if the app is installed, and on homedepot.com if not.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Home Depot's store map is only in its own app, not on a public page, so CentSeeker shows the aisle and bay instead.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

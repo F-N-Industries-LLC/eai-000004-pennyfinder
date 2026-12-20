@@ -12,6 +12,8 @@ import UIKit
 ///   (the tracked entry, else the lead with its store check, else the store listing, else a
 ///   record, else a past scan), `lead` (the shopper report alone), `record` (the PennyCentral
 ///   record), `hidden` (the store page reading, marked as showing only the online price).
+/// - `PF_DETAIL_LINK=1` gives the opened page reading an address on the store's site, which
+///   sample items do not have, so "Open on homedepot.com" and the store-map link show.
 /// - `PF_DETAIL_PRICE=<cents>` gives the opened page reading or record that price (for an
 ///   item that is not tracked), to show a store page or a record at the bottom price.
 /// - `PF_REMINDER_TAP=<sku>` stands in for a tap on that tracked item's reminder alert (read
@@ -119,6 +121,11 @@ enum DetailLaunch {
         guard var item = found(sku: sku, source: source, model: model) else { return nil }
         if let cents = ProcessInfo.processInfo.environment["PF_DETAIL_PRICE"].flatMap(Int.init) {
             item.snapshot?.priceCents = cents
+        }
+        // Sample items have no page on the store's site. `PF_DETAIL_LINK=1` gives the opened
+        // one an address, so the links that need one can be seen.
+        if ProcessInfo.processInfo.environment["PF_DETAIL_LINK"] != nil, let retailer = item.snapshot?.retailer {
+            item.snapshot?.url = URL(string: "https://www.\(retailer.host)/")
         }
         return item
     }
