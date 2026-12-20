@@ -16,6 +16,14 @@ struct TrackerTrackingList: View {
         if entries.isEmpty {
             emptyState
         } else {
+            // The tracking check as it runs: which item is being read at the store now, and
+            // what the ones before it showed.
+            if model.activity.isRunning || model.activity.summary != nil {
+                Section {
+                    RefreshProgressCard(showsSteps: false)
+                }
+            }
+
             Section {
                 VStack(alignment: .leading, spacing: 10) {
                     TrackerSummary(entries: entries)
@@ -176,6 +184,12 @@ struct TrackerItemRow: View {
                 Text(snapshot?.title ?? entry.watched.title)
                     .font(.subheadline.weight(.medium))
                     .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+                if let number = ItemNumberChip.number(
+                    sku: model.storeSKU(snapshot: snapshot, trackedCode: entry.watched.code),
+                    upc: snapshot?.upc, pageID: snapshot?.itemID ?? entry.watched.pageID
+                ) {
+                    ItemNumberChip(kind: number.kind, retailer: entry.watched.retailer, digits: number.digits)
+                }
                 priceLine
                 ForEach(priceNotes, id: \.self) { note in
                     Text(note)
@@ -221,6 +235,7 @@ struct TrackerItemRow: View {
                     .font(.caption.weight(due ? .semibold : .regular))
                     .foregroundStyle(due ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
                 }
+                if model.activity.isChecking(tracked: entry.id) { CheckingNowLabel() }
                 Text(metaLine)
                     .font(.caption2)
                     .foregroundStyle(.secondary)

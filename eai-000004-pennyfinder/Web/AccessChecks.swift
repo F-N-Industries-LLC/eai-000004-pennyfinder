@@ -152,7 +152,8 @@ final class CannedWeb: WebSession.FakeWeb {
 /// identity of a tracked item, the chosen store, and what happens to saved files.
 ///
 /// Launch a debug build with `PF_ACCESS_CHECK=all` (or a comma-separated list of groups:
-/// `gate,pace,hour,identity,stores,files,first,price,merge,sample,lowes,finder,due`). Every
+/// `gate,pace,hour,identity,stores,files,first,price,merge,sample,lowes,finder,due,override,ads,
+/// scan,signals,area,progress`). Every
 /// page is canned (`CannedWeb`) and Apple Maps is stood in for, so nothing is asked of any
 /// site. Each model keeps its files in a folder of its own under Application Support
 /// (`access-check/`), never the user's. Prints one `PF_ACCESS` line per rule and a total.
@@ -166,7 +167,7 @@ enum AccessChecks {
     private static var web = CannedWeb()
     private static let gate = SiteGate.shared
 
-    private static func check(_ name: String, _ got: String, _ expected: String) {
+    static func check(_ name: String, _ got: String, _ expected: String) {
         let ok = got == expected
         if ok { passed += 1 } else { failed += 1 }
         print("PF_ACCESS \(ok ? "ok  " : "FAIL") | \(name) | got: \(got) | want: \(expected)")
@@ -178,7 +179,7 @@ enum AccessChecks {
         print("PF_ACCESS \(ok ? "ok  " : "FAIL") | \(name) | got: \(got) | want: at most \(limit)")
     }
 
-    private static func note(_ text: String) {
+    static func note(_ text: String) {
         print("PF_ACCESS note | \(text)")
     }
 
@@ -192,12 +193,12 @@ enum AccessChecks {
     static let lowesA = Store(retailer: .lowes, number: "2205", name: "Lowe's Home Improvement", street: "1500 Market Street", city: "Riverton",
                               state: "TX", postalCode: "75000", latitude: 32.86, longitude: -97.3, pagePath: "/store/TX-Riverton/2205")
 
-    private static func point(_ latitude: Double) -> CLLocation {
+    static func point(_ latitude: Double) -> CLLocation {
         CLLocation(latitude: latitude, longitude: -97.3)
     }
 
     /// Clears the flags and counts and puts a fresh set of canned pages in place.
-    private static func reset() {
+    static func reset() {
         for site in Site.allCases { gate.clear(site) }
         gate.resetLoads()
         web = CannedWeb()
@@ -212,7 +213,7 @@ enum AccessChecks {
     }
 
     /// A model with its files in a folder of its own.
-    private static func makeModel(_ name: String, files: [String: Data] = [:], wipe: Bool = true, begin: Bool = true) -> AppModel {
+    static func makeModel(_ name: String, files: [String: Data] = [:], wipe: Bool = true, begin: Bool = true) -> AppModel {
         let directory = folder(name)
         if wipe { try? FileManager.default.removeItem(at: directory) }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -228,7 +229,7 @@ enum AccessChecks {
     private static func productLoads() -> [String] { addresses(.homeDepot).filter { $0.contains("/p/") || $0.contains("/s/") } }
     private static var counts: String { Site.allCases.map { "\($0.rawValue) \(loads($0))" }.joined(separator: ", ") }
 
-    private static func page(_ n: Int, store: Store, priceCents: Int = 1234, hoursAgo: Double = 0) -> ProductSnapshot {
+    static func page(_ n: Int, store: Store, priceCents: Int = 1234, hoursAgo: Double = 0) -> ProductSnapshot {
         var snapshot = ProductSnapshot(retailer: store.retailer, title: "Check item \(n)")
         snapshot.storeNumber = store.number
         snapshot.itemID = CannedWeb.pageID(n)
@@ -253,13 +254,13 @@ enum AccessChecks {
         return snapshot
     }
 
-    private static func lead(_ n: Int) -> PennyLead {
+    static func lead(_ n: Int) -> PennyLead {
         PennyLead(retailer: .homeDepot, sku: CannedWeb.sku(n), itemID: CannedWeb.pageID(n), title: "Check item \(n)", pennyCents: 1,
                   originalCents: 1298, sourceName: PennyListService.sourceName)
     }
 
     /// A tracked item known by its SKU (found by search) or with its page number too.
-    private static func watched(_ n: Int, withPage: Bool = true, snapshot: ProductSnapshot? = nil, daysAgo: Double = 1) -> WatchedItem {
+    static func watched(_ n: Int, withPage: Bool = true, snapshot: ProductSnapshot? = nil, daysAgo: Double = 1) -> WatchedItem {
         WatchedItem(retailer: .homeDepot, code: CannedWeb.sku(n), pageID: withPage ? CannedWeb.pageID(n) : nil, title: "Check item \(n)",
                     added: Date.now.addingTimeInterval(-daysAgo * 86_400), snapshot: snapshot)
     }
@@ -295,6 +296,9 @@ enum AccessChecks {
             ("gate", gateChecks), ("pace", paceChecks), ("hour", hourCheck), ("identity", identityChecks),
             ("stores", storeChecks), ("files", fileChecks), ("first", firstRunCheck), ("price", savedPriceChecks),
             ("merge", mergeChecks), ("sample", sampleChecks), ("lowes", lowesChecks), ("finder", finderChecks), ("due", dueChecks),
+            // The rules in `AccessChecksFeatures.swift`.
+            ("override", overrideChecks), ("ads", adChecks), ("scan", scanChecks), ("signals", signalChecks),
+            ("area", areaChecks), ("progress", progressChecks),
         ]
         let sampleWas = UserDefaults.standard.bool(forKey: AppModel.sampleDataKey)
         // The checks' models start on the user's side of the switch; it is put back below.

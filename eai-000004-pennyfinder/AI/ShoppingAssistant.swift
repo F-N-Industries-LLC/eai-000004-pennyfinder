@@ -517,7 +517,6 @@ final class ShoppingAssistant {
         }
         let items = found.enumerated().map { offset, entry in
             let place = catalog.place(of: entry)
-            let reason = ([entry.strength.tier.label] + entry.strength.highlights.prefix(3)).joined(separator: " · ")
             let action: String = if entry.inStock == false {
                 "The store's page shows none on hand. Look anyway"
             } else if let spot = place.spot {
@@ -528,7 +527,8 @@ final class ShoppingAssistant {
                 "Ask an employee where it is"
             }
             let priority: AssistantChecklist.Priority = entry.strength.tier >= .strong ? .first : (offset < 6 ? .then : .ifTime)
-            return item(entry, catalog: catalog, reason: reason, action: action, priority: priority)
+            // The row's own signal meter says why. There is no sentence to add to it.
+            return item(entry, catalog: catalog, reason: "", action: action, priority: priority)
         }
         let place = catalog.store.map { $0.title } ?? catalog.retailer.displayName
         let subject = words.isEmpty || widened ? "Strongest signals" : request

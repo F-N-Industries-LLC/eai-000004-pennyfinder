@@ -84,6 +84,14 @@ struct RootView: View {
                 // `PF_AI_CHECK=1` runs the assistant's exchange with Claude against canned
                 // answers (`AssistantDebug`): no key, nothing sent.
                 await AssistantDebug.runChecksIfRequested(model: model)
+                // `PF_REFRESH_SAMPLE=running|done` shows a refresh part-way through, or just
+                // over, with the tracked items as the ones checked. Nothing is read.
+                if let state = ProcessInfo.processInfo.environment["PF_REFRESH_SAMPLE"] {
+                    let retailer = model.activeRetailer
+                    let items = model.watchlist.filter { $0.retailer == retailer }.prefix(4)
+                        .map { (id: $0.id, title: $0.snapshot?.title ?? $0.title) }
+                    model.activity.showSample(store: model.selected[retailer], retailer: retailer, finished: state == "done", items: Array(items))
+                }
                 #endif
                 return
             }

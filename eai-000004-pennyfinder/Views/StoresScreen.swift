@@ -355,6 +355,7 @@ struct StoresScreen: View {
                 Text("Stores come from Apple Maps. Prices, stock and aisles are read from the public homedepot.com and lowes.com pages for your store.")
                 Text("Reported pennies are shoppers' reports from PennyCentral's Penny List. Neither retailer publishes these prices, so a report is a tip, not a guarantee.")
                 Text("Shelf tags are read on the phone. Photos of tags never leave it, and your tracked items, tag log and register log are stored only on this phone.")
+                Text("The AI assistant is optional. Without an Anthropic key it ranks items on this phone and sends nothing. With your key, your request and what the app holds for your store go to Anthropic under your own account, only when you ask.")
                 Text(Self.readingStatement)
                 Text(Self.notAffiliated)
             }

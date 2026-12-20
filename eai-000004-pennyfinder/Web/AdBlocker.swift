@@ -29,8 +29,8 @@ enum AdBlocker {
     }
 
     /// Bumped whenever the rules change, so the compiled list is rebuilt.
-    static let identifier = "centseeker-pennycentral-ads-3"
-    private static let retired = ["centseeker-pennycentral-ads-1", "centseeker-pennycentral-ads-2"]
+    static let identifier = "centseeker-pennycentral-ads-4"
+    private static let retired = ["centseeker-pennycentral-ads-1", "centseeker-pennycentral-ads-2", "centseeker-pennycentral-ads-3"]
 
     /// The pages the rules apply to.
     static let pageDomain = "*pennycentral.com"
@@ -47,7 +47,7 @@ enum AdBlocker {
         // Mediavine, which runs PennyCentral's adverts (read off its pages, December 2026):
         // its loader and wrapper, its bidding gateway, the "Grow" widget, and the script
         // that puts adverts back for visitors who block them.
-        "mediavine.com", "scriptwrapper.com", "ccgateway.net", "grow.me", "btloader.com",
+        "mediavine.com", "scriptwrapper.com", "ccgateway.net", "grow.me", "btloader.com", "ad-delivery.net",
         // Other ad-management networks that sites like this one use.
         "adthrive.com", "raptive.com", "cafemedia.com", "ezoic.net", "ezoic.com", "ezojs.com",
         "ezodn.com", "monumetric.com", "pub.network", "freestar.com", "nitropay.com", "playwire.com",

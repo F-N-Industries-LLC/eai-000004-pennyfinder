@@ -12,4 +12,6 @@ If the retailers' sites ask your network for a human check, the app says so and 
 
 Where the information comes from: the app opens public pages of homedepot.com, lowes.com and pennycentral.com in a web view on the device, as a browser would, and displays what those pages show, labeled with its source and age. It does not sign in to any service. Pages are read one at a time at a person's pace, and the app never retries past a human check. CentSeeker is not affiliated with, endorsed by or sponsored by The Home Depot, Lowe's or PennyCentral; the description says so.
 
+The AI assistant (Deals > "Ask AI") is optional. Without a key, and always in sample-data mode, it ranks the store's items on the device and sends nothing. If a user adds their own Anthropic API key (Stores > AI assistant), a request and the item details the app holds for that store are sent to Anthropic's API under the user's account, only when the user asks; the key is kept in the Keychain. No key is needed to review the app: turn on sample data, open Deals > "Ask AI" and tap "Make my list".
+
 The Learn tab is the app's own written guide.
