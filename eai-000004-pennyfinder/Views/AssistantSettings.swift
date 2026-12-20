@@ -196,6 +196,11 @@ private struct AssistantModelList: View {
 /// The assistant's settings on their own, for opening from the assistant.
 struct AssistantSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
+    #if DEBUG
+    // `PF_ASSISTANT=models` opens the list of models, standing in for a tap on the row.
+    @State private var showingModels = AssistantDebug.launchState == "models"
+    @AppStorage(AssistantModelChoice.settingKey) private var modelChoice = AssistantModelChoice.standard.rawValue
+    #endif
 
     var body: some View {
         NavigationStack {
@@ -205,6 +210,11 @@ struct AssistantSettingsSheet: View {
             .listStyle(.insetGrouped)
             .navigationTitle("AI assistant")
             .navigationBarTitleDisplayMode(.inline)
+            #if DEBUG
+            .navigationDestination(isPresented: $showingModels) {
+                AssistantModelList(selection: $modelChoice)
+            }
+            #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

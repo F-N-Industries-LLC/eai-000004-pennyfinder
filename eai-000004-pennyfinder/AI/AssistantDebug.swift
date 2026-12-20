@@ -3,8 +3,9 @@ import Foundation
 
 /// Launch hooks and scripted checks for the assistant, for debug builds.
 ///
-/// `PF_ASSISTANT=ask|list|detail|working|failed|settings` opens the assistant from the Deals
-/// tab in that state, for screenshots (`detail` opens the first item of the list). `PF_AI_CHECK=1` (with `PF_DEMO=1`) runs the whole exchange
+/// `PF_ASSISTANT=ask|list|detail|working|failed|settings|models` opens the assistant from the
+/// Deals tab in that state, for screenshots (`detail` opens the first item of the list,
+/// `models` the list of models in the settings). `PF_AI_CHECK=1` (with `PF_DEMO=1`) runs the whole exchange
 /// with Claude against canned answers: no key, nothing sent, nothing spent. It prints one
 /// `PF_AI ok` or `PF_AI FAIL` line per check and a `PF_AI total` line.
 enum AssistantDebug {
@@ -12,7 +13,7 @@ enum AssistantDebug {
 
     static var launchState: String? { environment["PF_ASSISTANT"] }
     static var opensAtLaunch: Bool { launchState != nil }
-    static var opensSettings: Bool { launchState == "settings" }
+    static var opensSettings: Bool { launchState == "settings" || launchState == "models" }
     static var listsByAisle: Bool { environment["PF_ASSISTANT_ORDER"] == "aisle" }
     /// `PF_AI_KEY_SHOWN=1` draws the settings as they look with a key saved, without one.
     static var showsSavedKey: Bool { environment["PF_AI_KEY_SHOWN"] != nil }
@@ -33,7 +34,7 @@ enum AssistantDebug {
             assistant.showSample(steps: [
                 .init(symbol: "sparkles", text: "Asking Claude Opus 5.5", state: .done),
                 .init(symbol: "magnifyingglass", text: "Looking for light, lamp, bulb, led, fixture", detail: "14 items", state: .done),
-                .init(symbol: "antenna.radiowaves.left.and.right", text: "Checking Hampton Bay 52 in. LED Ceiling Fan at the store", state: .running),
+                .init(symbol: "antenna.radiowaves.left.and.right", text: "Checking 52 in. LED Ceiling Fan at the store", state: .running),
             ], request: "Lighting")
         case "failed":
             assistant.showSample(failure: ClaudeError.badKey.localizedDescription, needsKey: true, request: "Lighting")
