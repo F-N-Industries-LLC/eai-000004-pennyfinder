@@ -578,11 +578,18 @@ enum PageScripts {
 
     // PennyCentral's Clearance Finder (pennycentral.com/clearance?stores=<number>). The page
     // marks its parts with data-testid / data-clearance-* attributes:
-    //   [data-testid="clearance-count-line"]   "73 clearance items at North Fort Worth #6814"
+    //   [data-testid="clearance-count-line"]   "73 clearance items at North Fort Worth #6814", or
+    //       in the possible-penny view "281 possible penny items at Houston Hwy 290 #6525 · plus
+    //       2,281 other clearance items below" ("0 possible penny items at … · showing 2,141
+    //       other clearance items" when the store has none)
     //   [data-testid="clearance-store-bar"]    "North Fort Worth #6814"
-    //   button[data-clearance-card][data-item-number]   one result; lines are brand, title,
-    //       "<category> · Item <internet #>", price, "50% OFF" (or "83% OFF then" for a last
-    //       recorded price), then an optional [data-clearance-penny-signal] "Possible penny · Today"
+    //   button[data-clearance-card][data-item-number]   one result; lines are the price, "Regular
+    //       price", that price, "85% OFF", "From an earlier check" for a last recorded price,
+    //       the brand, the title, "<category> · Item <internet #>", then an optional
+    //       [data-clearance-penny-signal] "Possible penny · Today". An earlier layout put the
+    //       brand and title first and wrote "83% OFF then"; both are read.
+    //   [data-testid="clearance-penny-fallback-divider"]   in the possible-penny view, where
+    //       the possible pennies end and the store's other clearance begins
     // The page arrives with its first batch of results. That batch is all the app reads: it
     // presses nothing on this page.
     PF.finderCard = function (card) {
@@ -593,8 +600,10 @@ enum PageScripts {
       var lines = (card.innerText || '').split('\n').map(function (l) { return l.replace(/\s+/g, ' ').trim(); })
         .filter(function (l) { return l; });
       if (!item || !title) return null;
-      // The brand is whatever the card prints above the title.
-      var at = lines.indexOf(title), brand = at > 0 ? lines[0] : null;
+      // The brand is the line the card prints just above the title, when that line is a
+      // name and not a price, a percentage or a note about the price.
+      var at = lines.indexOf(title), brand = at > 0 ? lines[at - 1] : null;
+      if (brand && (/[$%]|\bOFF\b|regular price|earlier check|^then$/i.test(brand) || brand.length > 40)) brand = null;
       var meta = lines.filter(function (l) { return /(^|\s)Item\s+\d+$/.test(l); })[0] || '';
       var category = meta.replace(/\s*(·\s*)?Item\s+\d+$/, '').trim() || null;
       var priceEl = card.querySelector('[data-clearance-price]');
@@ -615,8 +624,11 @@ enum PageScripts {
         category: category,
         price: priceEl ? PF.text(priceEl) : PF.first(/(\$[\d,]+\.\d{2})/, text),
         percent: PF.first(/(\d{1,3})%\s*OFF/i, text),
-        // "83% OFF then": the price is the last clearance price recorded, not a current one.
-        lastRecorded: /%\s*OFF\s+then\b/i.test(text),
+        // The regular price, when the card prints it under "Regular price".
+        regular: PF.first(/Regular\s+price[\s:]*(\$[\d,]+\.\d{2})/i, text),
+        // "From an earlier check" (once "83% OFF then"): the price is the last clearance
+        // price recorded, not a current one.
+        lastRecorded: /%\s*OFF\s+then\b|from an earlier check/i.test(text),
         penny: penny ? PF.text(penny) : PF.first(/(Possible penny[^\n]*)/i, text),
         pennyFreshness: penny ? penny.getAttribute('data-clearance-penny-freshness') : null,
         image: image
@@ -633,14 +645,24 @@ enum PageScripts {
       }
       var line = document.querySelector('[data-testid="clearance-count-line"]');
       out.countText = line ? PF.text(line) : null;
-      var total = PF.first(/^([\d,]+)\s+clearance items?\b/i, out.countText || '');
+      // "163 clearance items at …" or "281 possible penny items at …": the first number is
+      // how many items the view itself holds.
+      var total = PF.first(/^([\d,]+)\s+(?:[A-Za-z-]+\s+){0,3}items?\b/i, out.countText || '');
       out.total = total ? total.replace(/,/g, '') : null;
+      // The possible-penny view carries on into the store's other clearance. Only the cards
+      // the page itself marks as possible pennies, above its divider, belong to the view.
+      var pennyView = /possible penny/i.test(out.countText || '');
+      var divider = document.querySelector('[data-testid="clearance-penny-fallback-divider"]');
       var bar = document.querySelector('[data-testid="clearance-store-bar"]');
       if (bar) {
         var m = (bar.innerText || '').match(/^\s*([^\n]*?)\s*#(\d{3,4})\s*$/m);
         if (m) { out.storeName = m[1] || null; out.storeNum = m[2]; }
       }
       [].slice.call(document.querySelectorAll('[data-clearance-card][data-item-number]')).forEach(function (card) {
+        if (pennyView) {
+          if (divider && !(card.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
+          if (!card.querySelector('[data-clearance-penny-signal]') && !/possible penny/i.test(card.innerText || '')) return;
+        }
         var item = PF.finderCard(card);
         if (item) out.items.push(item);
       });
@@ -648,6 +670,8 @@ enum PageScripts {
       if (!line && document.querySelector('[data-testid="clearance-apply-stores"]')) out.kind = 'picker';
       else if (out.total === null) out.kind = 'loading';
       else if (out.items.length) out.kind = 'list';
+      // The count says none. (A possible-penny view with none still shows other clearance
+      // below its divider; those cards were left out above.)
       else if (out.total === '0') out.kind = 'empty';
       return out;
     };
@@ -888,6 +912,8 @@ struct PageFinder: Decodable {
         var category: String?
         var price: String?
         var percent: String?
+        /// The regular price, when the card prints one.
+        var regular: String?
         /// The price is the last clearance price recorded rather than a current one.
         var lastRecorded: Bool?
         /// The card's "Possible penny · Today" label, when it has one.

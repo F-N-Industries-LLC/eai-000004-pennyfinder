@@ -229,8 +229,11 @@ final class ClearanceFinderService {
         let price = Money.cents(from: card.price)
         var notes: [String] = []
         var was: Int?
-        if let price, let percent = card.percent.flatMap({ Int($0) }), percent > 0, percent < 100 {
-            // The list shows only "50% OFF"; the exact regular price is on the item's sheet.
+        if let price, let regular = Money.cents(from: card.regular), regular > price {
+            // The card prints the regular price itself.
+            was = regular
+        } else if let price, let percent = card.percent.flatMap({ Int($0) }), percent > 0, percent < 100 {
+            // A card that shows only "50% OFF"; the exact regular price is on the item's sheet.
             was = Int((Double(price) / (1 - Double(percent) / 100)).rounded())
             notes.append("\(derivedPricePrefix)\(percent)% off shown.")
         }
