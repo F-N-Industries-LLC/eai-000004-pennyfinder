@@ -13,6 +13,8 @@ struct AssistantScreen: View {
     @State private var hasKey = AssistantScreen.keyIsSaved()
     /// A store picked here while the phone is in another one, waiting on the user's answer.
     @State private var switching: StoresScreen.StoreSwitch?
+    /// The item pages opened from the list, newest last.
+    @State private var path: [DetailItem] = []
     @FocusState private var typing: Bool
 
     enum Grouping: String, CaseIterable, Identifiable {
@@ -56,7 +58,7 @@ struct AssistantScreen: View {
     private var usesClaude: Bool { hasKey && !model.isDemo }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 Section {
                     StoreBanner()
@@ -119,7 +121,13 @@ struct AssistantScreen: View {
                 Text(StoresScreen.switchMessage(change))
             }
             #if DEBUG
-            .task { await AssistantDebug.runLaunchHook(model: model) }
+            .task {
+                await AssistantDebug.runLaunchHook(model: model)
+                // `PF_ASSISTANT=detail` opens the first item of the list, standing in for a tap.
+                if AssistantDebug.launchState == "detail", let first = assistant.checklist?.items.first {
+                    path = [first.entry.detailItem]
+                }
+            }
             #endif
         }
     }

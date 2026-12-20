@@ -3,8 +3,8 @@ import Foundation
 
 /// Launch hooks and scripted checks for the assistant, for debug builds.
 ///
-/// `PF_ASSISTANT=ask|list|working|failed|settings` opens the assistant from the Deals tab in
-/// that state, for screenshots. `PF_AI_CHECK=1` (with `PF_DEMO=1`) runs the whole exchange
+/// `PF_ASSISTANT=ask|list|detail|working|failed|settings` opens the assistant from the Deals
+/// tab in that state, for screenshots (`detail` opens the first item of the list). `PF_AI_CHECK=1` (with `PF_DEMO=1`) runs the whole exchange
 /// with Claude against canned answers: no key, nothing sent, nothing spent. It prints one
 /// `PF_AI ok` or `PF_AI FAIL` line per check and a `PF_AI total` line.
 enum AssistantDebug {
@@ -27,7 +27,7 @@ enum AssistantDebug {
         try? await Task.sleep(for: .seconds(1.5))
         let assistant = model.assistant
         switch state {
-        case "list":
+        case "list", "detail":
             assistant.ask(environment["PF_ASSISTANT_TEXT"] ?? "Tools", model: model, retailer: model.activeRetailer)
         case "working":
             assistant.showSample(steps: [
