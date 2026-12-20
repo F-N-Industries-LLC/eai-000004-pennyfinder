@@ -15,6 +15,8 @@ struct AssistantScreen: View {
     @State private var switching: StoresScreen.StoreSwitch?
     /// The item pages opened from the list, newest last.
     @State private var path: [DetailItem] = []
+    /// The store's map, open with the list's aisles marked.
+    @State private var mapMarking: StoreMapSheet.Marking?
     @FocusState private var typing: Bool
 
     enum Grouping: String, CaseIterable, Identifiable {
@@ -80,7 +82,7 @@ struct AssistantScreen: View {
                 } else {
                     ask
                     if let failure = assistant.failure { failed(failure) }
-                    if let reply = assistant.reply { replied(reply) }
+                    if let message = assistant.message { replied(message) }
                 }
             }
             .listStyle(.insetGrouped)
@@ -89,6 +91,12 @@ struct AssistantScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: DetailItem.self) { item in
                 ProductDetailView(item: item)
+            }
+            .sheet(item: $mapMarking) { marking in
+                if let floor = model.storeMap(for: retailer) {
+                    let number = model.selected[retailer]?.number.map { " #\($0)" } ?? ""
+                    StoreMapSheet(map: floor, storeName: "\(retailer.shortName)\(number)", marking: marking)
+                }
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -230,9 +238,9 @@ struct AssistantScreen: View {
             return "Sample data: the list is ranked on this phone and nothing is sent anywhere."
         }
         if usesClaude {
-            return "\(AssistantModelChoice.current.name) searches what the app holds for this store and picks what to check. Your request and those item details go to Anthropic under your key."
+            return "\(AssistantModelChoice.current.name) goes through what the app holds for this store, searches \(retailer.shortName)'s own site for more, and picks what to check. Your request and those item details go to Anthropic under your key."
         }
-        return "Without an Anthropic key the app ranks this store's items itself, by signal strength. Add a key to have Claude search by what you mean and explain each pick."
+        return "Without an Anthropic key the app ranks this store's items itself, by signal strength. Add a key to have Claude search \(retailer.shortName)'s site by what you mean and explain each pick."
     }
 
     private func send() {
@@ -264,7 +272,7 @@ struct AssistantScreen: View {
         } header: {
             Text("Working on “\(assistant.request)”")
         } footer: {
-            Text("Each step is a search of what is already on this phone, unless it says it is checking at the store.")
+            Text("A step that searches or checks at the store reads a public page of \(retailer.shortName)'s site, one at a time. The others look through what is already on this phone.")
         }
     }
 
@@ -284,11 +292,25 @@ struct AssistantScreen: View {
         }
     }
 
-    private func replied(_ message: String) -> some View {
+    /// An answer that is not a list, laid out by the app: what was said, then what would help.
+    private func replied(_ message: ShoppingAssistant.Message) -> some View {
         Section {
-            Text(message)
-                .font(.subheadline)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                if !message.title.isEmpty {
+                    Text(message.title)
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(message.text)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 2)
+            ForEach(message.suggestions, id: \.self) { suggestion in
+                Label(suggestion, systemImage: "lightbulb")
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         } header: {
             Text(assistant.request.isEmpty ? "Answer" : "“\(assistant.request)”")
         }
@@ -321,12 +343,40 @@ struct AssistantScreen: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            if model.storeMap(for: list.retailer) != nil {
+                Button {
+                    mapMarking = StoreMapSheet.Marking(aisles: list.items.flatMap(\.place.aisles), caption: "The aisles on this list")
+                } label: {
+                    Label("Show these aisles on the store map", systemImage: "map")
+                }
+            }
+            if !assistant.locating.isEmpty {
+                // The list is ready to use. Its place lines are still getting better.
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Finding the shelf for \(assistant.locating.count) item\(assistant.locating.count == 1 ? "" : "s")")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Button("Stop") { assistant.stop() }
+                        .font(.footnote)
+                        .buttonStyle(.borderless)
+                }
+            } else if let note = assistant.locatingNote {
+                Label(note, systemImage: "info.circle")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
 
         ForEach(grouping == .best ? list.byPriority : list.stops) { stop in
             Section(stop.heading) {
                 ForEach(stop.items) { item in
-                    AssistantItemRow(item: item, retailer: list.retailer, isTicked: ticked.contains(item.id)) {
+                    AssistantItemRow(
+                        item: item, retailer: list.retailer, isTicked: ticked.contains(item.id),
+                        isLocating: assistant.locating.contains(item.id)
+                    ) {
                         if ticked.contains(item.id) { ticked.remove(item.id) } else { ticked.insert(item.id) }
                     }
                 }
@@ -393,12 +443,14 @@ private struct AssistantStepRow: View {
     }
 }
 
-/// One item on the list: the number to hold against the shelf tag, where it is, what the
+/// One item on the list: the number to hold against the shelf tag, where to look, what the
 /// app knows, and the assistant's sentence on it.
 private struct AssistantItemRow: View {
     var item: AssistantChecklist.Item
     var retailer: Retailer
     var isTicked: Bool
+    /// The app is looking this item's shelf up at the moment.
+    var isLocating = false
     var toggle: () -> Void
 
     private var snapshot: ProductSnapshot? { item.entry.snapshot }
@@ -427,10 +479,7 @@ private struct AssistantItemRow: View {
                     if let number = ItemNumberChip.number(sku: item.sku, upc: snapshot?.upc, pageID: snapshot?.itemID ?? item.entry.lead?.itemID) {
                         ItemNumberChip(kind: number.kind, retailer: retailer, digits: number.digits)
                     }
-                    Label(placeText, systemImage: item.place.isEstimate ? "questionmark.circle" : "mappin.and.ellipse")
-                        .font(.caption.weight(item.place.spot == nil ? .regular : .semibold))
-                        .foregroundStyle(item.place.spot == nil ? .secondary : .primary)
-                        .labelStyle(CompactLabelStyle())
+                    place
                     if let facts {
                         Text(facts)
                             .font(.caption)
@@ -457,9 +506,30 @@ private struct AssistantItemRow: View {
         .padding(.vertical, 2)
     }
 
-    private var placeText: String {
-        if let text = item.place.text { return text }
-        return "Place not known"
+    /// Where to look, and under it what that rests on. There is always a place: the item's
+    /// own aisle and bay in bold, or an estimate, marked as one and said to be one.
+    private var place: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(item.place.text, systemImage: item.place.isOwn ? "mappin.and.ellipse" : "location.magnifyingglass")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(item.place.isOwn ? .primary : .secondary)
+                .labelStyle(CompactLabelStyle())
+                .fixedSize(horizontal: false, vertical: true)
+            if isLocating {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("Looking up its shelf")
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            } else if let note = item.place.note() {
+                Text(note)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 
     /// Price, markdown and stock in one line, from the app's own reading.

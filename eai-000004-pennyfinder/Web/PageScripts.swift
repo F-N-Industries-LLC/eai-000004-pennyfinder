@@ -41,6 +41,17 @@ enum PageScripts {
         return JSON.stringify({height: height, atEnd: atEnd});
         """)
 
+    /// Scrolls a Home Depot product page down to its shelf section, as a shopper reading the
+    /// page does. The site fills the section in ("Aisle 05, Bay 007") only when it comes into view.
+    static let showShelfSection = wrap("""
+    var shelf = PF.shelfSection();
+    if (shelf) shelf.scrollIntoView({ block: 'center' });
+    return JSON.stringify({ found: !!shelf });
+    """)
+
+    /// The store's own map, once a product page's "Store Map" button has opened it.
+    static let storeMap = wrap("return JSON.stringify(PF.storeMap());")
+
     static let pennyList = wrap("return JSON.stringify(PF.pennyList());")
 
     // MARK: PennyCentral's Clearance Finder
@@ -189,9 +200,18 @@ enum PageScripts {
       p.outOfStock = /out of stock/i.test(main);
       p.limited = /limited (stock|quantity|quantities)/i.test(main);
       p.unavailable = /(not available|unavailable|not sold)\s*(in|at)\s*/i.test(main) || /Pickup\s*\n+\s*Unavailable/i.test(main);
-      var ab = (main.match(/Aisle\s+([A-Za-z0-9-]+)\s*[,|]?\s*Bay\s+([A-Za-z0-9-]+)/i)
-        || b.match(/Aisle\s+([A-Za-z0-9-]+)\s*[,|]?\s*Bay\s+([A-Za-z0-9-]+)/i));
+      // Home Depot's shelf section ("Cumberland Store / 17 in stock / Aisle 05, Bay 007 / Store
+      // Map") is a block of its own, further down the page, and the site fills it in only once
+      // it is scrolled to. `shelfSection` says whether the page has one and whether it is filled.
+      var shelf = retailer === 'hd' ? PF.shelfSection() : null;
+      var shelfText = shelf ? (shelf.innerText || '').trim() : '';
+      p.shelfSection = shelf ? (shelfText ? 'filled' : 'empty') : null;
+      if (!p.stock && shelfText) p.stock = PF.first(/(\d[\d,]*)\s+in stock/i, shelfText);
+      var abRe = /Aisle\s+([A-Za-z0-9-]+)\s*[,|]?\s*Bay\s+([A-Za-z0-9-]+)/i;
+      var ab = shelfText.match(abRe) || main.match(abRe) || b.match(abRe);
       if (ab) { p.aisle = ab[1]; p.bay = ab[2]; }
+      var map = shelf ? [].slice.call(shelf.querySelectorAll('a[href]')).filter(function (a) { return /map/i.test(a.innerText || ''); })[0] : null;
+      p.storeMap = map ? map.href : null;
       var sv = mainP.match(/Save\s+\$([\d,]+(?:\.\d{2})?)(?:\s*\((\d+)%\))?/i);
       if (sv) { p.saveAmount = sv[1]; p.savePercent = sv[2] || null; }
       p.was = [];
@@ -209,6 +229,60 @@ enum PageScripts {
       p.settled = !!(p.stock || p.outOfStock || p.limited || p.unavailable);
       p.main = main.slice(0, 1500);
       return p;
+    };
+
+    // The block of a Home Depot product page that says where the item is shelved.
+    PF.shelfSection = function () {
+      return document.querySelector('[data-fusion-component*="aisle-bay"]');
+    };
+
+    // Home Depot's map of the store, which a product page opens from "Store Map": an SVG with a
+    // group for each run of shelving (`g.aisle`), holding the aisle numbers and what the store
+    // keeps in each ("3", "CEILING FANS"). Names and numbers come in the same order.
+    PF.storeMap = function () {
+      var wrap = document.getElementById('storemap-wrapper');
+      var svg = wrap ? wrap.querySelector('svg') : null;
+      if (!svg) return { open: false, aisles: [] };
+      var found = {}, order = [];
+      [].slice.call(svg.querySelectorAll('g.aisle')).forEach(function (g) {
+        var names = [].slice.call(g.querySelectorAll('text.aisle-name')).map(function (t) { return (t.textContent || '').trim(); });
+        var numbers = [].slice.call(g.querySelectorAll('text.aisle-number')).map(function (t) { return (t.textContent || '').trim(); });
+        numbers.forEach(function (n, i) {
+          if (!n) return;
+          var name = names.length === numbers.length ? names[i] : (names[i] || names[0]);
+          if (!found[n]) { found[n] = []; order.push(n); }
+          if (name && found[n].indexOf(name) < 0) found[n].push(name);
+        });
+      });
+      var out = { open: true, store: PF.first(/(\d{3,5})\s*$/, svg.getAttribute('title') || ''),
+        aisles: order.map(function (n) { return { number: n, names: found[n] }; }) };
+      // The drawing itself, so the app can show it: the map's own shapes, the box they fill,
+      // and how the page styles each kind of shape (the styles live in the page's stylesheet).
+      var g = svg.querySelector('g.storemap-wrapper');
+      try {
+        if (g && g.innerHTML.length < 600000) {
+          var box = g.getBBox();
+          var turn = (g.getAttribute('transform') || '').match(/rotate\(\s*(-?[\d.]+)[ ,]+(-?[\d.]+)[ ,]+(-?[\d.]+)\s*\)/);
+          var view = [box.x, box.y, box.width, box.height], spin = '';
+          if (turn && Math.abs(parseFloat(turn[1]) - 90) < 0.01) {
+            var cx = parseFloat(turn[2]), cy = parseFloat(turn[3]);
+            view = [cx + cy - box.y - box.height, cy - cx + box.x, box.height, box.width];
+            spin = 'rotate(90,' + cx + ',' + cy + ')';
+          }
+          var rules = {}, props = ['fill', 'fill-opacity', 'stroke', 'stroke-width', 'font-size', 'font-family', 'font-weight', 'text-anchor', 'opacity', 'visibility', 'display'];
+          [].slice.call(g.querySelectorAll('rect, path, polygon, text, line, circle, polyline')).forEach(function (e) {
+            var names = (e.getAttribute('class') || '').trim().split(/\s+/).filter(function (c) { return c && /^[A-Za-z_][\w-]*$/.test(c); });
+            var key = e.tagName.toLowerCase() + names.map(function (c) { return '.' + c; }).join('');
+            if (rules[key] || Object.keys(rules).length > 80) return;
+            var cs = getComputedStyle(e);
+            rules[key] = props.map(function (p) { return p + ':' + cs.getPropertyValue(p); }).join(';');
+          });
+          out.drawing = { view: view.map(function (v) { return Math.round(v * 100) / 100; }), spin: spin,
+            base: g.getAttribute('style') || '',
+            css: Object.keys(rules).map(function (k) { return k + '{' + rules[k] + '}'; }).join('\n'), shapes: g.innerHTML };
+        }
+      } catch (e) {}
+      return out;
     };
 
     PF.productLinks = function (retailer) {
@@ -361,6 +435,8 @@ enum PageScripts {
         availability: line ? line.replace(/\s+/g, ' ').replace(/\bat(?=[A-Z])/g, 'at ').trim().slice(0, 110) : null,
         clearance: badge || /clearance/i.test(text),
         clearanceHere: !!inStore,
+        // An advertiser's card among the results, not a result.
+        sponsored: /(^|\n)\s*Sponsored\s*(\n|$)/i.test(text),
         onlinePriceOnly: /See In-Store Clearance Price/i.test(flat) || (!!inStore && /Online Price/i.test(flat)),
         // Flooring is priced by the square foot with the case price in brackets: "($41.98 /case)".
         casePrice: PF.first(/\(\s*(\$[\d,]+\.\d{2})\s*\/\s*(?:case|carton)\s*\)/i, flat),
@@ -766,6 +842,10 @@ struct PageProduct: Decodable {
     var unavailable: Bool?
     var aisle: String?
     var bay: String?
+    /// "empty" or "filled" when the page has a shelf section of its own (Home Depot).
+    var shelfSection: String?
+    /// The address of the store map the shelf section links to, when it has one.
+    var storeMap: String?
     var saveAmount: String?
     var savePercent: String?
     var was: [String]?
@@ -804,6 +884,8 @@ struct PageListing: Decodable {
         var clearanceHere: Bool?
         /// The card shows the online price and says the clearance price is only shown in store.
         var onlinePriceOnly: Bool?
+        /// The card is an advertisement placed among the results.
+        var sponsored: Bool?
         /// The price of a whole case, when the card leads with a price per square foot.
         var casePrice: String?
         var brand: String?
@@ -931,6 +1013,27 @@ struct PageFinder: Decodable {
     var storeName: String?
     var storeNum: String?
     var items: [Item]
+}
+
+/// A store's map as its site draws it (see `PF.storeMap`).
+struct PageStoreMap: Decodable {
+    struct Aisle: Decodable {
+        var number: String
+        var names: [String]
+    }
+
+    struct Drawing: Decodable {
+        var view: [Double]
+        var spin: String
+        var base: String
+        var css: String
+        var shapes: String
+    }
+
+    var open: Bool
+    var store: String?
+    var aisles: [Aisle]
+    var drawing: Drawing?
 }
 
 /// One item's detail sheet on the Clearance Finder, for one store (see `PF.finderSheet`).

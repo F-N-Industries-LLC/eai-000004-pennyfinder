@@ -135,6 +135,51 @@ final class ClearanceFinderService {
         return detailed
     }
 
+    /// What the Finder's sheet for one item says of its shelf at the store.
+    struct Shelf: Sendable {
+        var aisle: String
+        var bay: String?
+        var sku: String?
+        var upc: String?
+        /// "Updated 4 hours ago".
+        var checkedText: String?
+    }
+
+    /// The shelf location the Finder records for one Home Depot item at the store, by the
+    /// item's number. One page load, and a short wait: nil when the Finder has no record of
+    /// the item at this store, or its record gives no aisle. A record keeps its aisle after
+    /// the store has sold out, which the store's own page does not.
+    func shelf(item: String, store: Store) async throws -> Shelf? {
+        let number = try Self.number(of: store)
+        guard !item.isEmpty, item.allSatisfy(\.isNumber) else { return nil }
+        return try await work.run { [self] in
+            try await readShelf(item: item, number: number)
+        }
+    }
+
+    private func readShelf(item: String, number: String) async throws -> Shelf? {
+        try await load(Self.url(storeNumber: number, item: item))
+        var found: Shelf?
+        do {
+            let sheet = try await session.poll(
+                PageScripts.clearanceFinderSheet(store: number), as: PageFinderSheet.self,
+                timeout: 8, what: "opening the item on the Clearance Finder",
+                until: { $0.open && $0.item == item && $0.storeNum != nil }
+            )
+            if let aisle = sheet.aisle?.nilIfBlank {
+                found = Shelf(
+                    aisle: aisle, bay: sheet.bay?.nilIfBlank, sku: sheet.sku,
+                    upc: sheet.upc.flatMap { BarcodeNormalizer.normalize($0)?.digits ?? $0 },
+                    checkedText: sheet.checked?.nilIfBlank
+                )
+            }
+        } catch ScrapeError.timedOut {
+            try await throwIfBlocked()
+        }
+        await leavePage()
+        return found
+    }
+
     private static func number(of store: Store) throws -> String {
         guard store.retailer == .homeDepot else {
             throw ScrapeError.unexpected("The Clearance Finder covers Home Depot stores only.")

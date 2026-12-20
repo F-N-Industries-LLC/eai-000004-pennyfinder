@@ -12,8 +12,9 @@ import Foundation
 ///   the items most like it (same department, same brand, similar name). That is an estimate
 ///   and is always worded as one.
 ///
-/// Neither retailer publishes a store map on a public page (Home Depot's is in its own app),
-/// so the guide draws none. It lists the aisles the app has readings for, in walking order.
+/// Home Depot's product pages open the store's own map of its aisles ("Store Map" beside the
+/// aisle and bay). When the app has read it (`StoreFloorMap`), the guide uses the names on it
+/// to place an item no reading places, and `StoreMapSheet` draws it. Lowe's publishes none.
 struct StoreAreaGuide: Sendable {
     /// A place in the store, and the reading that gave it.
     struct Spot: Hashable, Sendable {
@@ -52,13 +53,23 @@ struct StoreAreaGuide: Sendable {
         var id: String { name }
     }
 
-    /// One reading per product, each with an aisle.
+    /// One reading per product, each with an aisle: what the app holds for the store now.
     let placed: [ProductSnapshot]
+    /// Shelf places remembered from readings the app no longer holds (`ShelfMemory`), for
+    /// products not among `placed`. They say where a thing is shelved and nothing about its
+    /// price or count, so they answer "where" and are left out of "what else is marked down
+    /// in this aisle".
+    let recalled: [ProductSnapshot]
+    /// The store's own map of its aisles, when its site has shown one.
+    let map: StoreFloorMap?
 
     /// - Parameter readings: Readings for one store. Those without an aisle are left out, and
     ///   a product read more than once keeps its newest reading from the store's own page, or
     ///   else its newest record.
-    init(readings: [ProductSnapshot]) {
+    /// - Parameter remembered: Shelf places kept from earlier readings of the same store.
+    /// - Parameter map: The store's own map of its aisles.
+    init(readings: [ProductSnapshot], remembered: [ProductSnapshot] = [], map: StoreFloorMap? = nil) {
+        self.map = map
         var kept: [ProductSnapshot] = []
         var index: [String: Int] = [:]
         for reading in readings {
@@ -73,6 +84,11 @@ struct StoreAreaGuide: Sendable {
             }
         }
         placed = kept
+        recalled = remembered.filter { reading in
+            guard let aisle = reading.aisle?.nilIfBlank, Self.isAisle(aisle) else { return false }
+            let keys = reading.matchKeys.isEmpty ? ["t:\(reading.title)"] : reading.matchKeys
+            return !keys.contains { index[$0] != nil }
+        }
     }
 
     /// An aisle as a page gives it: a number ("32") or a short code ("GC", "BW"). Anything
@@ -94,8 +110,12 @@ struct StoreAreaGuide: Sendable {
             return Spot(aisle: aisle, bay: snapshot.bay?.nilIfBlank, source: snapshot)
         }
         let keys = Self.keys(snapshot: snapshot, lead: lead)
-        guard !keys.isEmpty, let match = placed.first(where: { !keys.isDisjoint(with: $0.matchKeys) }),
-              let aisle = match.aisle else { return nil }
+        guard !keys.isEmpty else { return nil }
+        // A reading in hand first, then a place remembered from one that has been replaced:
+        // where the item was shelved when a page last said.
+        guard let match = placed.first(where: { !keys.isDisjoint(with: $0.matchKeys) })
+            ?? recalled.first(where: { !keys.isDisjoint(with: $0.matchKeys) }),
+            let aisle = match.aisle else { return nil }
         return Spot(aisle: aisle, bay: match.bay?.nilIfBlank, source: match)
     }
 
@@ -196,7 +216,7 @@ struct StoreAreaGuide: Sendable {
         let own = Self.keys(snapshot: snapshot, lead: lead)
         let words = Self.keywords(title)
         var byAisle: [String: [Hint]] = [:]
-        for other in placed where own.isDisjoint(with: other.matchKeys) {
+        for other in placed + recalled where own.isDisjoint(with: other.matchKeys) {
             guard let aisle = other.aisle else { continue }
             let score = Self.likeness(category: category, brand: brand, words: words, to: other)
             if score >= Self.hintLikeness { byAisle[aisle, default: []].append(Hint(item: other, score: score)) }
@@ -230,6 +250,67 @@ struct StoreAreaGuide: Sendable {
         if let brand = brand?.nilIfBlank, basis.allSatisfy({ $0.brand?.lowercased() == brand.lowercased() }) { return brand }
         if let category = category?.nilIfBlank, basis.allSatisfy({ $0.category?.lowercased() == category.lowercased() }) { return category }
         return nil
+    }
+
+    // MARK: Where its department is
+
+    /// The aisles this store's readings put a department in, the busiest first up to three,
+    /// then in walking order, and how many readings that rests on. Empty when the app has
+    /// read no aisle for anything in that department here.
+    func aisles(of department: StoreDepartment) -> (aisles: [String], count: Int) {
+        var counts: [String: Int] = [:]
+        for reading in placed + recalled {
+            guard let aisle = reading.aisle,
+                  StoreDepartment.guess(title: reading.title, brand: reading.brand, category: reading.category) == department
+            else { continue }
+            counts[aisle, default: 0] += 1
+        }
+        guard let most = counts.values.max() else { return ([], 0) }
+        // An aisle with one stray item beside a department's main run is left out.
+        let main = counts.filter { $0.value * 3 >= most }
+            .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+            .prefix(3)
+        let ordered = main.map(\.key).sorted { Self.walkKey($0) < Self.walkKey($1) }
+        return (ordered, main.reduce(0) { $0 + $1.value })
+    }
+
+    // MARK: Where to look, whatever is known
+
+    /// Where to look for an item. Always an answer: the firmest the readings give, and at
+    /// the least the item's department (see `ItemPlace`).
+    ///
+    /// - Parameter linked: A similar item whose shelf was looked up on the store's site for
+    ///   this one, if that was done.
+    /// - Parameter department: The department someone has already worked out for the item.
+    ///   Without it the app works one out from the title, brand and category.
+    /// - Parameter kind: What the item is in a few words ("ceiling fan"), for finding it on
+    ///   the store's map.
+    /// - Parameter shelfLabel: The name on the store's map someone has picked for the item.
+    func place(
+        title: String, brand: String?, category: String?, snapshot: ProductSnapshot?, lead: PennyLead? = nil,
+        linked: ProductSnapshot? = nil, department: StoreDepartment? = nil, kind: String? = nil, shelfLabel: String? = nil
+    ) -> ItemPlace {
+        if let spot = spot(for: snapshot, lead: lead) { return ItemPlace(.own(spot)) }
+        let estimate = estimate(title: title, brand: brand, category: category, excluding: snapshot, lead: lead)
+        if let estimate, estimate.confidence == .likely { return ItemPlace(.similar(estimate)) }
+        // One similar item looked up for this very item beats a loose match among the rest.
+        if let linked, let aisle = linked.aisle?.nilIfBlank, Self.isAisle(aisle) {
+            return ItemPlace(.lookedUp(Spot(aisle: aisle, bay: linked.bay?.nilIfBlank, source: linked)))
+        }
+        // The store's own map, under the name picked for the item or one that is plainly
+        // what the item is.
+        if let map, let hit = shelfLabel?.nilIfBlank.flatMap({ map.aisles(named: $0) }) ?? map.match(kind: kind, title: title) {
+            return ItemPlace(.mapped(name: hit.name, aisles: hit.aisles, byDepartment: false))
+        }
+        if let estimate { return ItemPlace(.similar(estimate)) }
+        guard let department = department ?? StoreDepartment.guess(title: title, brand: brand, category: category) else {
+            return ItemPlace(.unplaced)
+        }
+        if let hit = map?.aisles(of: department) {
+            return ItemPlace(.mapped(name: hit.name, aisles: hit.aisles, byDepartment: true))
+        }
+        let found = aisles(of: department)
+        return ItemPlace(.department(department, aisles: found.aisles, count: found.count))
     }
 
     // MARK: The aisles

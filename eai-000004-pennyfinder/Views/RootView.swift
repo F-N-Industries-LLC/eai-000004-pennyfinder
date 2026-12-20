@@ -127,6 +127,9 @@ struct RootView: View {
         }
         .detailLaunchHook()
         .demoTourHook(tab: $tab)
+        #if DEBUG
+        .modifier(StoreMapLaunchHook())
+        #endif
     }
 
     /// Debug builds can hide the marker for App Store screenshots (`PF_DEMO_NOBANNER=1`).
@@ -203,3 +206,39 @@ private struct SampleDataMarker: ViewModifier {
             }
     }
 }
+
+#if DEBUG
+/// `PF_STOREMAP=<aisle>,<aisle>` opens the store's map over the root view with those aisles
+/// marked, for the store in play (with `PF_STOREMAP_STORE=<number>`, for that Home Depot
+/// store's kept map). `PF_STOREMAP_VIEW=list` opens it as the list of aisles.
+private struct StoreMapLaunchHook: ViewModifier {
+    @Environment(AppModel.self) private var model
+    private struct Shown: Identifiable {
+        let id = UUID()
+        var map: StoreFloorMap
+        var marking: StoreMapSheet.Marking
+    }
+
+    @State private var shown: Shown?
+
+    func body(content: Content) -> some View {
+        content
+            .task {
+                let environment = ProcessInfo.processInfo.environment
+                guard let aisles = environment["PF_STOREMAP"] else { return }
+                try? await Task.sleep(for: .seconds(2))
+                let number = environment["PF_STOREMAP_STORE"] ?? model.selected[.homeDepot]?.number
+                guard let map = model.shelves.map(retailer: .homeDepot, store: number) else {
+                    print("PF_STOREMAP no map kept for store \(number ?? "nil")")
+                    return
+                }
+                let marked = aisles.split(separator: ",").map(String.init)
+                let caption = environment["PF_STOREMAP_CAPTION"] ?? (marked.isEmpty ? nil : "Marked: \(ItemPlace.list(marked))")
+                shown = Shown(map: map, marking: StoreMapSheet.Marking(aisles: marked, caption: caption, isEstimate: environment["PF_STOREMAP_ESTIMATE"] != nil))
+            }
+            .sheet(item: $shown) { shown in
+                StoreMapSheet(map: shown.map, storeName: "Home Depot #\(shown.map.storeNumber)", marking: shown.marking)
+            }
+    }
+}
+#endif

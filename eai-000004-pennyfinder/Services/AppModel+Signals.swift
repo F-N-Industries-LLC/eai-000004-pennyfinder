@@ -61,9 +61,18 @@ extension AppModel {
         return own + clearanceItems(for: retailer)
     }
 
-    /// Where things are in the retailer's store in play (`StoreAreaGuide`).
+    /// Where things are in the retailer's store in play (`StoreAreaGuide`): the readings in
+    /// hand, the shelf places remembered from readings that have since been replaced, and the
+    /// store's own map of its aisles when its site has shown one.
+    /// Every place in the readings in hand is remembered on the way (`ShelfMemory`).
     func areaGuide(for retailer: Retailer) -> StoreAreaGuide {
-        StoreAreaGuide(readings: storeReadings(for: retailer))
+        let readings = storeReadings(for: retailer)
+        let number = selected[retailer]?.number
+        shelves.absorb(readings, retailer: retailer, store: number)
+        return StoreAreaGuide(
+            readings: readings, remembered: shelves.readings(retailer: retailer, store: number),
+            map: shelves.map(retailer: retailer, store: number)
+        )
     }
 
     // MARK: The number to compare in the aisle

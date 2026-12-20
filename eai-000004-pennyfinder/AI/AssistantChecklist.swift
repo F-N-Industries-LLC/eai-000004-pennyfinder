@@ -48,6 +48,13 @@ struct AssistantChecklist: Identifiable {
         var priority: Priority
         /// The assistant read the item's page at the store while making this list.
         var checkedLive = false
+        /// The department the assistant put the item in, when it said.
+        var department: StoreDepartment?
+        /// Words for the kind of item ("solar path light"), when the assistant gave them:
+        /// what the app searches the store's site for to find where such things are shelved.
+        var kind: String?
+        /// The name on the store's map the assistant put the item under.
+        var shelfLabel: String?
 
         var id: String { entry.id }
     }
@@ -72,29 +79,18 @@ struct AssistantChecklist: Identifiable {
     var usage: AssistantUsage?
     var made = Date.now
 
-    /// The items by aisle, in walking order: numbered aisles lowest first, then lettered
-    /// ones, then guesses, then those with no place known.
+    /// The items by where to walk, in walking order: aisles lowest first, an aisle the item
+    /// is known to be in ahead of one it is only near, then departments with no aisle read.
+    /// Every item has a place to go to (`ItemPlace`), so there is no group of leftovers.
     var stops: [Stop] {
-        var known: [String: [Item]] = [:]
-        var guessed: [String: [Item]] = [:]
-        var unknown: [Item] = []
+        var groups: [String: (heading: String, order: String, items: [Item])] = [:]
         for item in items {
-            if let spot = item.place.spot {
-                known[spot.aisle, default: []].append(item)
-            } else if let estimate = item.place.estimate {
-                guessed[estimate.aisle, default: []].append(item)
-            } else {
-                unknown.append(item)
-            }
+            let stop = item.place.stop
+            groups[stop.id, default: (stop.heading, stop.order, [])].items.append(item)
         }
-        func ordered(_ groups: [String: [Item]]) -> [(aisle: String, items: [Item])] {
-            groups.map { (aisle: $0.key, items: $0.value) }
-                .sorted { StoreAreaGuide.walkKey($0.aisle) < StoreAreaGuide.walkKey($1.aisle) }
-        }
-        var stops = ordered(known).map { Stop(id: "a:\($0.aisle)", heading: "Aisle \($0.aisle)", items: $0.items) }
-        stops += ordered(guessed).map { Stop(id: "g:\($0.aisle)", heading: "Maybe aisle \($0.aisle)", items: $0.items) }
-        if !unknown.isEmpty { stops.append(Stop(id: "none", heading: "Place not known", items: unknown)) }
-        return stops
+        return groups
+            .sorted { $0.value.order != $1.value.order ? $0.value.order < $1.value.order : $0.key < $1.key }
+            .map { Stop(id: $0.key, heading: $0.value.heading, items: $0.value.items) }
     }
 
     /// The items under their priority, in the order given.

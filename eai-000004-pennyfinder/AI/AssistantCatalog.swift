@@ -1,8 +1,9 @@
 import Foundation
 
-/// Everything the app already holds for one retailer's store, as one list the assistant can
-/// search: the Clearance list, the reported pennies, and the items being tracked. An item
-/// known from more than one of them is one entry.
+/// Everything the app holds for one retailer's store, as one list the assistant can search:
+/// the Clearance list, the reported pennies, the items being tracked, and what a search of
+/// the store's own site turned up during the request. An item known from more than one of
+/// them is one entry.
 ///
 /// The assistant only ever names items by an entry's `id`. Every number the user then sees
 /// in a list (SKU, price, aisle, stock) is read back from the entry, so a model cannot
@@ -12,12 +13,15 @@ final class AssistantCatalog {
         case clearance
         case pennyList = "penny_list"
         case tracking
+        /// Found by searching the store's own site during this request.
+        case storeSite = "store_site"
 
         var label: String {
             switch self {
             case .clearance: "Clearance"
             case .pennyList: "Reported penny"
             case .tracking: "Tracking"
+            case .storeSite: "Store's site"
             }
         }
     }
@@ -53,25 +57,21 @@ final class AssistantCatalog {
     let store: Store?
     private(set) var entries: [Entry] = []
     private var index: [String: Int] = [:]
+    /// Which entry each product number belongs to, so the same product found again joins it.
+    private var byKey: [String: Int] = [:]
+    private var usedIDs: Set<String> = []
     private var guide: StoreAreaGuide
     private var places: [String: Place] = [:]
+    /// The department the assistant gave an entry, which the app then need not work out.
+    private var departments: [String: StoreDepartment] = [:]
+    /// What the assistant says each entry is, in a few words, and the name on the store's
+    /// map it put the entry under.
+    private var kinds: [String: String] = [:]
+    private var shelfLabels: [String: String] = [:]
     private unowned let model: AppModel
 
-    /// Where an entry is, or might be.
-    struct Place {
-        var spot: StoreAreaGuide.Spot?
-        var estimate: StoreAreaGuide.Estimate?
-
-        /// "Aisle 32, Bay 004", or "Maybe aisle 12" for a guess from similar items.
-        var text: String? {
-            if let spot { return spot.text }
-            guard let estimate else { return nil }
-            return estimate.confidence == .likely ? "Likely aisle \(estimate.aisle)" : "Maybe aisle \(estimate.aisle)"
-        }
-
-        var aisle: String? { spot?.aisle ?? estimate?.aisle }
-        var isEstimate: Bool { spot == nil && estimate != nil }
-    }
+    /// Where an entry is, or where to look for it. There is always an answer (`ItemPlace`).
+    typealias Place = ItemPlace
 
     init(model: AppModel, retailer: Retailer) {
         self.model = model
@@ -84,12 +84,11 @@ final class AssistantCatalog {
     // MARK: Building
 
     private func build() {
-        var byKey: [String: Int] = [:]
         var built: [Entry] = []
         let number = store?.number
 
         func add(keys: [String], lead: PennyLead?, snapshot: ProductSnapshot?, tracked: WatchedItem?, source: Source) {
-            if let at = keys.lazy.compactMap({ byKey[$0] }).first {
+            if let at = keys.lazy.compactMap({ self.byKey[$0] }).first {
                 built[at].sources.insert(source)
                 if built[at].lead == nil { built[at].lead = lead }
                 if built[at].snapshot == nil { built[at].snapshot = snapshot }
@@ -122,24 +121,64 @@ final class AssistantCatalog {
             add(keys: keys, lead: lead, snapshot: here, tracked: watched, source: .tracking)
         }
 
-        var used: Set<String> = []
         for at in built.indices {
-            var entry = built[at]
+            built[at] = finished(built[at], at: at)
+            index[built[at].id] = at
+        }
+        entries = built
+    }
+
+    /// Gives an entry its id, its signal strength and the text keywords are matched against.
+    private func finished(_ entry: Entry, at: Int) -> Entry {
+        var entry = entry
+        if entry.id.isEmpty {
             let number = entry.snapshot?.sku?.nilIfBlank ?? entry.lead?.sku.nilIfBlank ?? entry.snapshot?.itemID?.nilIfBlank
                 ?? entry.snapshot?.upc?.nilIfBlank ?? entry.tracked?.code ?? "N\(at)"
             var id = "\(retailer == .homeDepot ? "HD" : "LW")-\(number)"
-            while used.contains(id) { id += "x" }
-            used.insert(id)
+            while usedIDs.contains(id) { id += "x" }
+            usedIDs.insert(id)
             entry.id = id
-            entry.strength = entry.snapshot == nil && entry.lead == nil
-                ? entry.tracked.map { model.strength(of: $0) } ?? .none
-                : model.strength(for: entry.detailItem)
-            entry.haystack = [entry.title, entry.brand, entry.category, entry.snapshot?.model]
-                .compactMap { $0 }.joined(separator: " ").lowercased()
-            built[at] = entry
-            index[id] = at
         }
-        entries = built
+        entry.strength = entry.snapshot == nil && entry.lead == nil
+            ? entry.tracked.map { model.strength(of: $0) } ?? .none
+            : model.strength(for: entry.detailItem)
+        entry.haystack = [entry.title, entry.brand, entry.category, entry.snapshot?.model]
+            .compactMap { $0 }.joined(separator: " ").lowercased()
+        return entry
+    }
+
+    /// Takes in what a search of the store's site showed, and returns the entries for it in
+    /// the site's order, with how many of them the app did not hold before. A result for an
+    /// item already held joins that entry: the card's fresh price and stock go on top of what
+    /// the entry knew, which keeps the numbers and the shelf the card does not show.
+    func add(site results: [ProductSnapshot]) -> (entries: [Entry], new: Int) {
+        var found: [String] = []
+        var new = 0
+        for card in results {
+            let keys = card.matchKeys.isEmpty ? ["t:\(card.title)"] : card.matchKeys
+            if let at = keys.lazy.compactMap({ self.byKey[$0] }).first {
+                var entry = entries[at]
+                entry.snapshot = entry.snapshot.map { ClearanceStore.combine(card, $0) } ?? card
+                entry.sources.insert(.storeSite)
+                entries[at] = finished(entry, at: at)
+                for key in keys { byKey[key] = at }
+                places[entry.id] = nil
+                found.append(entry.id)
+            } else {
+                let at = entries.count
+                let entry = finished(Entry(
+                    id: "", retailer: retailer, lead: model.lead(matching: card), snapshot: card, tracked: nil,
+                    sources: [.storeSite], strength: .none, haystack: ""
+                ), at: at)
+                entries.append(entry)
+                index[entry.id] = at
+                for key in keys { byKey[key] = at }
+                found.append(entry.id)
+                new += 1
+            }
+        }
+        var seen: Set<String> = []
+        return (found.filter { seen.insert($0).inserted }.compactMap { entry($0) }, new)
     }
 
     func entry(_ id: String) -> Entry? {
@@ -154,23 +193,49 @@ final class AssistantCatalog {
         guard let at = index[id] else { return }
         entries[at].snapshot = snapshot
         entries[at].strength = model.strength(for: entries[at].detailItem)
-        places[id] = nil
-        guide = model.areaGuide(for: retailer)
+        model.shelves.absorb([snapshot], retailer: retailer, store: store?.number)
+        relearnPlaces()
     }
 
     // MARK: Where
 
+    /// Where to look for an entry: its own aisle and bay when any reading at this store has
+    /// given one, and otherwise the best the app can say (`ItemPlace`). Never nothing.
     func place(of entry: Entry) -> Place {
         if let known = places[entry.id] { return known }
-        var place = Place(spot: guide.spot(for: entry.snapshot, lead: entry.lead))
-        if place.spot == nil {
-            place.estimate = guide.estimate(
-                title: entry.title, brand: entry.brand, category: entry.category,
-                excluding: entry.snapshot, lead: entry.lead
-            )
-        }
+        let place = model.place(
+            snapshot: entry.snapshot, lead: entry.lead, title: entry.title, brand: entry.brand, category: entry.category,
+            retailer: retailer, department: departments[entry.id], kind: kinds[entry.id], shelfLabel: shelfLabels[entry.id],
+            guide: guide
+        )
         places[entry.id] = place
         return place
+    }
+
+    /// The store's own map of its aisles, when the app has one.
+    var storeMap: StoreFloorMap? { guide.map }
+
+    /// What the assistant says an entry is, and where on the store's map it put it.
+    func setKind(_ kind: String?, shelfLabel: String?, for id: String) {
+        let kind = kind?.nilIfBlank, label = shelfLabel?.nilIfBlank
+        guard kinds[id] != kind || shelfLabels[id] != label else { return }
+        kinds[id] = kind
+        shelfLabels[id] = label
+        places[id] = nil
+    }
+
+    /// The department the assistant says an entry belongs to.
+    func setDepartment(_ department: StoreDepartment?, for id: String) {
+        guard let department, departments[id] != department else { return }
+        departments[id] = department
+        places[id] = nil
+    }
+
+    /// Reads the store's shelf places again, after a look-up has added to them. One new
+    /// place can settle several entries: a shop light's aisle is every shop light's.
+    func relearnPlaces() {
+        guide = model.areaGuide(for: retailer)
+        places = [:]
     }
 
     // MARK: Searching
@@ -241,13 +306,23 @@ final class AssistantCatalog {
             if let reports = lead.reports { row["reports"] = reports }
             if let seen = lead.lastSeenDate { row["last_reported"] = AssistantText.ago(seen, now: now) }
         }
-        if let place = place(of: entry).text { row["place"] = place }
+        let place = place(of: entry)
+        row["place"] = place.isOwn ? place.text : "\(place.text) (the app's estimate)"
+        if let snapshot = entry.snapshot {
+            if snapshot.clearanceFlag { row["clearance_here"] = true }
+            if let note = snapshot.notes.first(where: { Self.cardNotes.contains($0) }) { row["note"] = note }
+        }
         row["signal"] = entry.strength.tier.word.lowercased()
         row["score"] = entry.strength.score
         if !entry.strength.highlights.isEmpty { row["why"] = Array(entry.strength.highlights.prefix(3)) }
         row["in"] = entry.sources.map(\.rawValue).sorted()
         return row
     }
+
+    /// What a listing card says about an item's clearance, worth a line in a search result.
+    private static let cardNotes: Set<String> = [
+        RetailerClient.hiddenClearancePriceNote, RetailerClient.clearanceNearbyNote, RetailerClient.clearanceUnmarkedNote,
+    ]
 
     /// Everything the app knows about one entry.
     func detail(_ entry: Entry, now: Date = .now) -> [String: Any] {
@@ -282,12 +357,10 @@ final class AssistantCatalog {
             if let dated = log.tagDate { detail["tag_dated"] = AssistantText.ago(dated, now: now) }
         }
         let place = place(of: entry)
+        if let basis = place.note(now: now) { detail["place_basis"] = basis }
         if let spot = place.spot {
             let near = guide.neighbors(of: spot, excluding: entry.snapshot, lead: entry.lead, limit: 4)
             if !near.isEmpty { detail["same_aisle"] = near.map { "\($0.title) (\($0.locationInStore ?? "aisle \(spot.aisle)"))" } }
-        } else if let estimate = place.estimate {
-            detail["place_basis"] = "A guess from similar items: " + estimate.basis.prefix(3).map(\.title).joined(separator: "; ")
-            if let other = estimate.otherAisle { detail["place_other_aisle"] = other }
         }
         if let notes = entry.snapshot?.notes, !notes.isEmpty { detail["notes"] = Array(notes.prefix(4)) }
         return detail

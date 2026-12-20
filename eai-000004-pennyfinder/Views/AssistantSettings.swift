@@ -19,7 +19,7 @@ struct AssistantSettingsSection: View {
     static let consoleURL = URL(string: "https://console.anthropic.com/settings/keys")!
 
     /// What happens to the key and to what the user asks, in the one wording used for it.
-    static let disclosure = "Your key is kept in this iPhone's Keychain and is sent only to Anthropic. When you ask the assistant, your request and what the app holds for your store (item names, prices, stock, aisles, community reports and the items you track) go to Anthropic under your own account, and Anthropic bills that account for the use. Nothing is sent until you ask. Sample data never uses the key."
+    static let disclosure = "Your key is kept in this iPhone's Keychain and is sent only to Anthropic. When you ask the assistant, your request, what the app holds for your store and what it finds on the store's site for that request (item names, prices, stock, aisles, community reports and the items you track) go to Anthropic under your own account, and Anthropic bills that account for the use. Nothing is sent until you ask. Sample data never uses the key."
 
     private static func savedMask() -> String? {
         #if DEBUG
@@ -81,7 +81,7 @@ struct AssistantSettingsSection: View {
             } label: {
                 LabeledContent("Model", value: choice.name)
             }
-            Toggle("Let it check items at the store", isOn: $liveChecks)
+            Toggle("Let it read the store's site", isOn: $liveChecks)
         } header: {
             // The sheet's own title already says "AI assistant".
             if !inOwnSheet { Text("AI assistant") }
@@ -89,7 +89,7 @@ struct AssistantSettingsSection: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Ask for a kind of item, or for the best things to check, and get a list to walk the store with.\(inOwnSheet ? "" : " Open it from the Deals tab.")")
                 Text(Self.disclosure)
-                Text("With the switch on, the assistant may open up to \(ShoppingAssistant.liveCheckLimit) item pages per request at your store, one at a time, the same way the app checks items itself.")
+                Text("With the switch on, the assistant searches your store's own site for items the app's lists do not have, and the app then looks up where each item on the list is shelved. Up to \(ShoppingAssistant.pageLimit + ShoppingAssistant.placePageLimit) public pages per request, one at a time, the same way the app reads them itself. With it off, a list is made only from what the app already holds.")
             }
         }
         .confirmationDialog("Remove the saved key?", isPresented: $confirmingRemove, titleVisibility: .visible) {

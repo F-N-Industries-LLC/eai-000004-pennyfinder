@@ -1,14 +1,18 @@
 import SwiftUI
 
-/// Where to walk to for one item at the user's store (`StoreAreaGuide`).
+/// Where to walk to for one item at the user's store (`ItemPlace`).
 ///
-/// Three cases, each worded as what it is. An aisle and bay a reading gave is shown as that,
-/// with its source and age. An item with no aisle on record gets the aisle that holds the
-/// items most like it, called an estimate and shown with the items it rests on. And when
-/// there is nothing to go on, the card says how to get the aisle: read the store's page.
+/// There is always an answer, and each is worded as what it is. An aisle and bay a reading
+/// gave is shown as that, with its source and age. An item with no aisle on record gets the
+/// aisle that holds the items most like it, called an estimate and shown with the items it
+/// rests on. Failing that, the aisle the store's own map gives that kind of thing, or the
+/// aisles of its department. For anything short of the item's own shelf the card offers to
+/// find it: the app then looks for a record of the item, reads its page, and looks up a
+/// similar item the store has on hand.
 ///
 /// Under any of them the card lists what else the app knows in that aisle, so one stop covers
-/// several items, and a strip of the store's aisles in walking order with this one marked.
+/// several items, a strip of the store's aisles in walking order with this one marked, and
+/// the store's own map with the aisle coloured, once the app has read it.
 struct WhereToLookCard: View {
     @Environment(AppModel.self) private var model
     var snapshot: ProductSnapshot?
@@ -16,17 +20,115 @@ struct WhereToLookCard: View {
     var retailer: Retailer
     var title: String
 
+    /// How many look-ups this card has run. The card is drawn again after each, with what
+    /// it found.
+    @State private var lookups = 0
+    @State private var isLooking = false
+    @State private var lookupNote: String?
+    @State private var mapMarking: StoreMapSheet.Marking?
+
+    private var brand: String? { snapshot?.brand ?? lead?.brand }
+
     var body: some View {
+        let _ = lookups
         let guide = model.areaGuide(for: retailer)
-        if let spot = guide.spot(for: snapshot, lead: lead) {
-            known(spot, in: guide)
-        } else if let estimate = guide.estimate(
-            title: title, brand: snapshot?.brand ?? lead?.brand, category: snapshot?.category,
-            excluding: snapshot, lead: lead
-        ) {
-            estimated(estimate, in: guide)
-        } else if model.selected[retailer]?.number != nil {
-            unknown(in: guide)
+        let place = model.place(
+            snapshot: snapshot, lead: lead, title: title, brand: brand, category: snapshot?.category,
+            retailer: retailer, guide: guide
+        )
+        Group {
+            switch place.basis {
+            case .own(let spot):
+                known(spot, in: guide)
+            case .similar(let estimate):
+                estimated(estimate, place: place, in: guide)
+            case .lookedUp, .mapped, .department, .unplaced:
+                if model.selected[retailer]?.number != nil { suggested(place, in: guide) }
+            }
+        }
+        .sheet(item: $mapMarking) { marking in
+            if let floor = model.storeMap(for: retailer) {
+                StoreMapSheet(map: floor, storeName: storeName, marking: marking)
+            }
+        }
+    }
+
+    private var storeName: String {
+        let number = model.selected[retailer]?.number.map { " #\($0)" } ?? ""
+        return "\(retailer.shortName)\(number)"
+    }
+
+    // MARK: Finding the shelf, and the store's map
+
+    /// Looks the item's shelf up: a record of it, its own page, then a similar item the
+    /// store has on hand (`AppModel.lookUpPlace`). Up to three pages, one at a time.
+    private func findShelf() async {
+        guard !isLooking else { return }
+        isLooking = true
+        lookupNote = nil
+        let found = await model.lookUpPlace(
+            snapshot: snapshot, lead: lead, title: title, brand: brand, category: snapshot?.category, retailer: retailer
+        )
+        isLooking = false
+        lookups += 1
+        if found.blocked {
+            lookupNote = "\(retailer.shortName)'s site asked for a human check. Clear it in Stores, under Browser, then try again."
+        } else if found.place.isOwn {
+            lookupNote = nil
+        } else if case .lookedUp = found.place.basis {
+            lookupNote = "No page gives this item's own shelf right now, so this is where a similar item is."
+        } else {
+            lookupNote = "No page gives this item's own shelf right now. The answer above is the best there is."
+        }
+    }
+
+    /// The button that looks for the item's own shelf, for a place that is an estimate.
+    @ViewBuilder
+    private func finder(_ place: ItemPlace) -> some View {
+        if place.isWorthLookingUp, !model.isDemo, model.selected[retailer]?.number != nil {
+            Button {
+                Task { await findShelf() }
+            } label: {
+                HStack(spacing: 8) {
+                    if isLooking {
+                        ProgressView().controlSize(.small)
+                        Text("Looking for its shelf")
+                    } else {
+                        Label("Find its shelf", systemImage: "location.magnifyingglass")
+                    }
+                }
+                .font(.subheadline)
+                .frame(maxWidth: .infinity, minHeight: 28)
+            }
+            .buttonStyle(.bordered)
+            .disabled(isLooking)
+            .accessibilityHint("Looks for a record of this item, reads its page, and looks up a similar item this store has")
+            if let lookupNote {
+                Text(lookupNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// The store's own map with this place marked, when the app has read the map.
+    @ViewBuilder
+    private func mapButton(_ place: ItemPlace) -> some View {
+        if model.storeMap(for: retailer) != nil {
+            Button {
+                mapMarking = StoreMapSheet.Marking(aisles: place.aisles, caption: place.text, isEstimate: !place.isOwn)
+            } label: {
+                Label(place.aisles.isEmpty ? "See the store map" : "Show it on the store map", systemImage: "map")
+                    .font(.subheadline)
+                    .frame(maxWidth: .infinity, minHeight: 28)
+            }
+            .buttonStyle(.bordered)
+        } else if retailer == .homeDepot, !model.isDemo {
+            Text("The store's own map shows here once the app has read the page of an item this store has on its shelves.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -50,7 +152,7 @@ struct WhereToLookCard: View {
             }
             AisleStrip(aisles: guide.aisles, marked: spot.aisle, isEstimate: false)
             neighbors(of: spot, in: guide)
-            mapNote
+            mapButton(ItemPlace(.own(spot)))
         }
     }
 
@@ -87,7 +189,7 @@ struct WhereToLookCard: View {
 
     // MARK: An estimate
 
-    private func estimated(_ estimate: StoreAreaGuide.Estimate, in guide: StoreAreaGuide) -> some View {
+    private func estimated(_ estimate: StoreAreaGuide.Estimate, place: ItemPlace, in guide: StoreAreaGuide) -> some View {
         DetailCard(title: "Where to look", subtitle: "No aisle on record for this item at your store. This is an estimate.") {
             Label {
                 Text("\(estimate.confidence == .likely ? "Likely" : "Possibly") near Aisle \(estimate.aisle)")
@@ -110,22 +212,9 @@ struct WhereToLookCard: View {
                     NeighborRow(item: item, strength: nil)
                 }
             }
-            Text(recheckHint)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            mapNote
+            finder(place)
+            mapButton(place)
         }
-    }
-
-    /// How to get the aisle, naming the button as the page words it
-    /// (`ProductDetailView.recheckTitle`).
-    private var recheckHint: String {
-        let button = ProductDetailView.recheckTitle(for: snapshot)
-        if snapshot == nil || snapshot?.isThirdPartyRecord == true {
-            return "“\(button)” below reads the store's page, which gives the aisle and bay for most items it stocks."
-        }
-        return "The store's page gave no aisle for this item when it was read. “\(button)” below reads it again."
     }
 
     /// Why the estimate names that aisle, in a sentence, and where else to look when the
@@ -138,45 +227,35 @@ struct WhereToLookCard: View {
         return text + " Stores shelve a kind of item together, but not always."
     }
 
-    // MARK: Nothing to go on
+    // MARK: The store's map, the department, or a similar item looked up
 
-    private func unknown(in guide: StoreAreaGuide) -> some View {
-        DetailCard(title: "Where to look", subtitle: "No aisle on record for this item at your store yet.") {
-            Text(recheckHint)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if !guide.aisles.isEmpty {
-                AisleStrip(aisles: guide.aisles, marked: nil, isEstimate: false)
-            }
-            mapNote
-        }
-    }
-
-    /// Why there is no floor plan, and the way to one. Home Depot draws its store map only in
-    /// its own app, so the card offers the item's page: with that app installed the link
-    /// opens there, where the map is, and otherwise in the browser.
-    @ViewBuilder
-    private var mapNote: some View {
-        if retailer == .homeDepot {
-            if let url = snapshot?.url, snapshot?.isThirdPartyRecord != true {
-                Link(destination: url) {
-                    Label("See it on Home Depot's store map", systemImage: "map")
-                        .font(.subheadline)
-                        .frame(maxWidth: .infinity, minHeight: 28)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityHint("Opens the item in the Home Depot app, or on homedepot.com")
-                Text("The store map is in Home Depot's own app, not on a public page. This opens the item there if the app is installed, and on homedepot.com if not.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+    private func suggested(_ place: ItemPlace, in guide: StoreAreaGuide) -> some View {
+        DetailCard(title: "Where to look", subtitle: "No page gives this item's own aisle at your store yet. This is the app's best answer.") {
+            Label {
+                Text(place.text)
+                    .font(.title3.weight(.semibold))
+                    .monospacedDigit()
                     .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text("Home Depot's store map is only in its own app, not on a public page, so CentSeeker shows the aisle and bay instead.")
-                    .font(.caption2)
+            } icon: {
+                Image(systemName: "location.magnifyingglass").foregroundStyle(.secondary)
+            }
+            if let note = place.note() {
+                Text(note + ".")
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if snapshot?.inStock == false {
+                Text("The page shows none on hand. If one was missed it is usually on its own shelf, on the overhead shelf above it, or on a clearance endcap nearby.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let aisle = place.aisle, !guide.aisles.isEmpty {
+                AisleStrip(aisles: guide.aisles, marked: aisle, isEstimate: true)
+            }
+            finder(place)
+            mapButton(place)
         }
     }
 }

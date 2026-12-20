@@ -181,9 +181,11 @@ enum SelfTest {
             log("dump.\(chain.scriptKey).\(parts[2])", ["url": session.currentURL?.absoluteString ?? "", "raw": String(raw.prefix(6000))])
         default:
             // Feature areas add their own commands in their own files (SelfTestTag.swift,
-            // SelfTestClearance.swift); each returns true when it handled the command.
+            // SelfTestClearance.swift, SelfTestAssistant.swift); each returns true when it
+            // handled the command.
             if try await runTag(parts, model: model) { return }
             if try await runClearance(parts, model: model) { return }
+            if try await runAssistant(parts, model: model) { return }
             log("skipped", ["command": parts.joined(separator: ":")])
         }
     }

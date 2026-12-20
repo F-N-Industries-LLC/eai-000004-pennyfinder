@@ -282,6 +282,14 @@ final class AppModel {
     let activity = RefreshActivity()
     /// The shopping assistant, and the list it last made.
     let assistant = ShoppingAssistant()
+    /// Shelf places read at the user's stores, kept after the reading is replaced. Sample
+    /// data has its own, in memory only.
+    private let userShelves: ShelfMemory
+    private let sampleShelves = ShelfMemory(fileName: nil)
+    var shelves: ShelfMemory { isDemo ? sampleShelves : userShelves }
+    /// When the assistant last loaded a page of the store's site, so its pages keep the
+    /// pause the app keeps between its own.
+    var lastAssistantPage: Date?
     private let clients: [Retailer: RetailerClient]
 
     // Stores
@@ -377,7 +385,7 @@ final class AppModel {
     private var isLoading = false
     /// Goes up whenever everything on show is replaced (sample data on or off), so work that
     /// was under way for the old state does not write into the new one.
-    private var epoch = 0
+    private(set) var epoch = 0
 
     // The automatic refresh (see "Automatic refresh" below).
     private var refreshRunning = false
@@ -401,6 +409,7 @@ final class AppModel {
         #else
         filePrefix = ""
         #endif
+        userShelves = ShelfMemory(fileName: filePrefix + Self.shelvesFile)
         clients = Dictionary(uniqueKeysWithValues: Retailer.allCases.map { ($0, RetailerClient(retailer: $0)) })
         if Self.sampleDataWanted {
             // Sample data lives in its own files and never touches the user's.
@@ -420,6 +429,23 @@ final class AppModel {
         // A file read in part is written back at once with what was read (the file as it was
         // is kept beside it), so the same unreadable part is not reported at the next launch.
         if !lost.isEmpty, FileManager.default.fileExists(atPath: fileURL.path) { save() }
+        keepStoreMaps()
+    }
+
+    /// Has each store's own map of its aisles kept when a product page offers it and the app
+    /// has none for that store (`RetailerClient.readStoreMap`, `ShelfMemory`).
+    private func keepStoreMaps() {
+        for retailer in Retailer.allCases {
+            let client = client(for: retailer)
+            client.wantsStoreMap = { [weak self] number in
+                guard let self, !self.isDemo else { return false }
+                return self.shelves.wantsMap(retailer: retailer, store: number)
+            }
+            client.onStoreMap = { [weak self] map in
+                guard let self, !self.isDemo else { return }
+                self.shelves.keep(map, retailer: retailer)
+            }
+        }
     }
 
     func client(for retailer: Retailer) -> RetailerClient {
@@ -737,6 +763,15 @@ final class AppModel {
             await autoRefresh()
         }
     }
+
+    #if DEBUG
+    /// Puts a store in play for the developer self-test, which drives the browser itself:
+    /// nothing is refreshed and nothing is saved.
+    func selfTestSelect(_ store: Store) {
+        selected[store.retailer] = store
+        activeRetailer = store.retailer
+    }
+    #endif
 
     /// Hands store choice for a retailer back to location.
     func unpin(_ retailer: Retailer) {
@@ -2267,6 +2302,7 @@ final class AppModel {
 
     static let stateFile = "pennyfinder-state.json"
     static let trackerFile = "pennyfinder-tracker.json"
+    static let shelvesFile = "pennyfinder-shelves.json"
     static let clearanceFile = "pennyfinder-clearance.json"
 
     private var fileURL: URL {

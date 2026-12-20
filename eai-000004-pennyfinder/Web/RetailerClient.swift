@@ -22,6 +22,12 @@ final class RetailerClient {
     /// The store this tab was last confirmed to be set to, so each lookup needn't re-check.
     private var confirmedStore: String?
 
+    /// Asked when a product page offers the store's own map: whether the app wants it read
+    /// (it has none for that store number, or an old one).
+    var wantsStoreMap: ((String) -> Bool)?
+    /// Handed the store's map when one was read.
+    var onStoreMap: ((StoreFloorMap) -> Void)?
+
     init(retailer: Retailer) {
         self.retailer = retailer
         self.session = WebSession(site: Site(retailer))
@@ -226,6 +232,83 @@ final class RetailerClient {
         }
     }
 
+    // MARK: Searching the store's site, as a shopper would
+
+    /// Where a search of the site looks.
+    enum SearchScope: String, Sendable {
+        /// The store's clearance listing only (Home Depot's "In-Store Clearance").
+        case clearance
+        /// Everything the site sells.
+        case everything
+    }
+
+    /// One page of search results for a store.
+    struct SiteSearch: Sendable {
+        var items: [ProductSnapshot]
+        /// How many results the site says there are in all.
+        var total: Int?
+        /// False when the page had not finished filling in when the reader stopped waiting.
+        var complete: Bool
+        /// Where the results are from. Lowe's has no search inside its clearance listing, so a
+        /// clearance search there comes back as a search of everything.
+        var scope: SearchScope
+    }
+
+    /// Types a shopper's words into the store's own search, for the store given, and reads
+    /// the first page of results: what each card shows of price, markdown and this store's
+    /// stock. One page load. Advertisers' cards among the results are left out.
+    ///
+    /// For Home Depot a `.clearance` search is the same search made inside its "In-Store
+    /// Clearance" listing, which covers the store and those nearby: a card says so when this
+    /// store has the item on clearance and on hand, and "Unavailable" when it has none.
+    func search(_ term: String, scope: SearchScope, at store: Store) async throws -> SiteSearch {
+        try await work.run { [self] in
+            try await selectStore(store)
+            let scope: SearchScope = retailer == .homeDepot ? scope : .everything
+            let reading = try await readListing(at: searchURL(term: term, scope: scope), resultsOnly: true, searching: term)
+            let listing = reading.listing
+            var items: [ProductSnapshot] = []
+            var seen: Set<String> = []
+            for item in listing.items where item.sponsored != true {
+                guard var snapshot = snapshot(from: item, listing: listing, store: store, byTheCase: true),
+                      seen.insert(snapshot.id).inserted else { continue }
+                if retailer == .homeDepot, scope == .clearance {
+                    // As on the clearance listing itself: the card marks the item only when
+                    // this store has it on clearance and on hand.
+                    if item.clearanceHere == true {
+                        snapshot.clearanceFlag = true
+                    } else {
+                        snapshot.clearanceFlag = false
+                        snapshot.notes.append(snapshot.stock == nil ? Self.clearanceNearbyNote : Self.clearanceUnmarkedNote)
+                    }
+                }
+                items.append(snapshot)
+            }
+            return SiteSearch(items: items, total: reading.total, complete: reading.complete, scope: scope)
+        }
+    }
+
+    /// Reads the product page at an address a listing card gave, for the store. One page load.
+    func page(at url: URL, named title: String, at store: Store, pace: LookupPace = .asked) async throws -> ProductSnapshot {
+        guard url.host()?.lowercased().hasSuffix(retailer.host.replacingOccurrences(of: "www.", with: "")) == true else {
+            throw ScrapeError.notFound("“\(title)” at \(retailer.shortName)")
+        }
+        return try await work.run { [self] in
+            try await selectStore(store)
+            var snapshot = try await product(at: url, term: title, pace: pace)
+            snapshot.storeState = store.state
+            if snapshot.storeName == nil, snapshot.storeNumber == store.number { snapshot.storeName = store.name }
+            return snapshot
+        }
+    }
+
+    private func searchURL(term: String, scope: SearchScope) -> URL {
+        guard retailer == .homeDepot, scope == .clearance else { return searchURL(term: term) }
+        let encoded = term.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? term
+        // The site's own "search within results" on the In-Store Clearance listing.
+        return URL(string: "https://www.homedepot.com/b/In-Store-Clearance/N-5yc1vZbwo6v/Ntk-elasticplus/Ntt-\(encoded)?NCNI-5")!
+    }
+
     /// Finds the retailer's store number (and store page) for a store MapKit located.
     func resolveStore(for store: Store) async throws -> StoreIdentity {
         if let identity = Self.identity(inWebsite: store.website, retailer: retailer) {
@@ -354,6 +437,7 @@ final class RetailerClient {
         var followedResult = false
         var productSeenAt: Date?
         var settledAt: Date?
+        var shelfShownAt: Date?
         var otherSince: Date?
         let deadline = Date.now.addingTimeInterval(40)
 
@@ -386,7 +470,8 @@ final class RetailerClient {
                     }
                     let waited = Date.now.timeIntervalSince(productSeenAt ?? .now)
                     let settledFor = settledAt.map { Date.now.timeIntervalSince($0) } ?? 0
-                    if settledFor > 0.9 || waited > 9 {
+                    if settledFor > 0.9 || waited > 9, await !waitsForShelf(product, shownAt: &shelfShownAt) {
+                        if product.shelfSection == "filled" { await readStoreMap(for: product.storeNum) }
                         return makeSnapshot(product, state: state)
                     }
                 }
@@ -396,6 +481,7 @@ final class RetailerClient {
                     followedResult = true
                     productSeenAt = nil
                     settledAt = nil
+                    shelfShownAt = nil
                     // Unasked, the app reads the results before opening one, as a person would.
                     if pace == .automatic { try await Pace.wait(Pace.betweenAutomaticLookups) }
                     try await session.load(url)
@@ -411,6 +497,41 @@ final class RetailerClient {
             try await Task.sleep(for: .milliseconds(450))
         }
         throw ScrapeError.timedOut("looking up “\(term)” at \(retailer.shortName)")
+    }
+
+    /// How long the shelf section of a product page is given to fill in once it is in view.
+    private static let shelfWait: TimeInterval = 3.5
+
+    /// Home Depot puts an item's shelf ("Aisle 05, Bay 007") in a section further down its
+    /// page, and fills that section in only when it is scrolled to. So the reader scrolls to
+    /// it, once, as a shopper reading down the page does, and gives it a moment.
+    ///
+    /// True while the section is still worth waiting for. A page with no such section, or
+    /// one whose aisle is already read, is not waited on at all.
+    private func waitsForShelf(_ product: PageProduct, shownAt: inout Date?) async -> Bool {
+        guard product.aisle == nil, product.shelfSection == "empty" else { return false }
+        guard let shown = shownAt else {
+            shownAt = .now
+            _ = try? await session.evaluate(PageScripts.showShelfSection)
+            return true
+        }
+        return Date.now.timeIntervalSince(shown) < Self.shelfWait
+    }
+
+    /// Beside an item's aisle and bay, Home Depot's page offers the store's own map ("Store
+    /// Map"): a drawing of the store with what each aisle holds. That places items no page
+    /// gives an aisle for, so it is read when the app has none for the store. The button is
+    /// pressed, as a shopper would press it, and the drawing that opens on the page is read.
+    /// No page is loaded for it, and a map that does not open costs the reading nothing.
+    private func readStoreMap(for number: String?) async {
+        guard retailer == .homeDepot, let number = number?.nilIfBlank, let onStoreMap, wantsStoreMap?(number) == true else { return }
+        guard let pressed = try? await session.evaluate(PageScripts.press(labelPattern: "^Store Map$")), pressed.contains("true") else { return }
+        let read = try? await session.poll(
+            PageScripts.storeMap, as: PageStoreMap.self, timeout: 6, what: "opening the store map",
+            until: { $0.open && !$0.aisles.isEmpty }
+        )
+        guard let read, read.store == nil || StoreIdentity.same(read.store, number) else { return }
+        onStoreMap(StoreFloorMap(read, storeNumber: number))
     }
 
     private func makeSnapshot(_ product: PageProduct, state: PageState) -> ProductSnapshot {
@@ -588,8 +709,13 @@ final class RetailerClient {
     /// state decides: every card the site's count calls for is there, no row is still a
     /// placeholder, and nothing has changed between two looks. A card with no price or no stock
     /// line is given a few seconds more, since most are late and some never get one.
-    private func readListing(at url: URL, resultsOnly: Bool = false) async throws -> ListingReading {
+    ///
+    /// - Parameter searching: The words searched for, when the page is a search. A search can
+    ///   land on something that is not a listing (one product's own page, or "no results"),
+    ///   and that is told apart early instead of waited out.
+    private func readListing(at url: URL, resultsOnly: Bool = false, searching: String? = nil) async throws -> ListingReading {
         try await session.load(url)
+        let started = Date.now
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let offset = query.first { $0.name == "Nao" || $0.name == "offset" }.flatMap { $0.value }.flatMap { Int($0) } ?? 0
         var last: PageListing?
@@ -614,7 +740,14 @@ final class RetailerClient {
             if listing.kind == "empty" {
                 return ListingReading(listing: listing, complete: true, total: total, offset: offset)
             }
-            guard listing.kind == "listing" else { continue }
+            guard listing.kind == "listing" else {
+                if let searching, last == nil, Date.now.timeIntervalSince(started) > 12,
+                   let state = try? await session.read(PageScripts.state(retailer), as: PageState.self),
+                   state.kind == "product" || state.kind == "noresults" {
+                    throw ScrapeError.notFound("results for “\(searching)” at \(retailer.shortName)")
+                }
+                continue
+            }
             stableRounds = listing.progress == progress ? stableRounds + 1 : 0
             progress = listing.progress
             last = listing

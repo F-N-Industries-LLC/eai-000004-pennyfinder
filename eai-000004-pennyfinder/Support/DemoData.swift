@@ -69,6 +69,39 @@ enum DemoData {
     /// The brand on every sample item: plainly not a real one.
     static let brand = "Sample brand"
 
+    /// What a search of the store's site turns up in the sample: items that are on none of
+    /// the sample lists. The shelf is where the item is kept, which a results card does not
+    /// show (see `siteFinds`).
+    private static let siteProducts: [Product] = [
+        Product(title: "4 ft. LED Linkable Shop Light, 5000 Lumens", symbol: "light.panel.fill", hue: 0.13, sku: "1012200418", upc: "840011200208", model: "SL4-5K", category: "Lighting", wasCents: 3997, aisle: "43", bay: "014"),
+        Product(title: "Solar LED Path Light, Bronze (6-Pack)", symbol: "sun.max.fill", hue: 0.16, sku: "1012200525", upc: "840011200215", model: "SP6-BZ", category: "Outdoor Lighting", wasCents: 3497, aisle: "51", bay: "008"),
+        Product(title: "20V Brushless Impact Driver (Tool Only)", symbol: "bolt.fill", hue: 0.05, sku: "1012200632", upc: "840011200222", model: "ID20-B", category: "Power Tools", wasCents: 9900, aisle: "12", bay: "011"),
+        Product(title: "40 in. Oscillating Tower Fan with Remote", symbol: "wind", hue: 0.52, sku: "1012200749", upc: "840011200239", model: "TF40-R", category: "Heating & Cooling", wasCents: 6998, aisle: "38", bay: "002"),
+        Product(title: "Pull-Down Kitchen Faucet, Stainless Steel", symbol: "spigot.fill", hue: 0.6, sku: "1012200856", upc: "840011200246", model: "KF-PD-SS", category: "Kitchen", wasCents: 15900, aisle: "30", bay: "007"),
+    ]
+
+    /// The sample store's site searched for some words: the sample's site-only items whose
+    /// name or department has one of them, as a results card gives them (a web ID and a
+    /// model, the online price, this store's stock, and no SKU or shelf). The first that
+    /// matches is one the store shows none of.
+    static func siteFinds(matching words: String, at store: Store) -> [ProductSnapshot] {
+        let wanted = words.lowercased().split { !$0.isLetter && !$0.isNumber }.map { AssistantCatalog.stem(String($0)) }.filter { $0.count > 1 }
+        let matches = siteProducts.filter { product in
+            let text = "\(product.title) \(product.category)".lowercased()
+            return wanted.contains { text.contains($0) }
+        }
+        return matches.enumerated().map { at, product in
+            var card = listed(product, store: store, onlineCents: product.wasCents, stock: at == 0 ? nil : 2 + at)
+            card.fetchedAt = .now
+            if at == 0 {
+                card.clearanceFlag = false
+                card.stockNote = "Pickup: Unavailable at \(store.city)"
+                card.notes = [RetailerClient.clearanceNearbyNote]
+            }
+            return card
+        }
+    }
+
     /// Draws a plain tile for a product, so sample rows have a picture without using anyone's.
     private static func image(for product: Product) -> URL? {
         let directory = URL.cachesDirectory.appending(path: "demo-images")
@@ -328,11 +361,53 @@ enum DemoData {
                             note: "Above bay 013, behind the new rollers."))
         tracker.add(outcome(p[4], .penny, paid: 1, bought: 2, left: 1, place: .behindNewStock, daysAgo: 2))
 
+        // The store's own map of its aisles, as the app keeps one for a real store.
+        model.shelves.keep(sampleMap(for: home), retailer: .homeDepot)
+
         #if DEBUG
         // `PF_CLEARANCE_CHECK=1` prints the clearance rule table (see `ClearanceRuleChecks`).
         if ClearanceRuleChecks.isRequested {
             Task { await ClearanceRuleChecks.run(model: model) }
         }
         #endif
+    }
+
+    /// What the sample store keeps in each aisle. It agrees with the aisles the sample items
+    /// are in.
+    private static let sampleAisles: [(number: Int, name: String)] = [
+        (8, "FASTENERS"), (9, "HAND TOOLS"), (10, "PORTABLE POWER"), (11, "TOOL STORAGE"), (12, "PORTABLE POWER"),
+        (13, "BUILDER'S HARDWARE"), (14, "DOOR LOCKS"), (15, "LADDERS"), (26, "PIPE AND FITTINGS"), (27, "FAUCETS"),
+        (28, "VANITIES"), (29, "FIXTURES"), (30, "IN STOCK KITCHEN"), (31, "WATER HEATERS"), (32, "THERMOSTATS/AIR FILTERS"),
+        (38, "AIR CIRCULATION"), (42, "LIGHT BULBS"), (43, "CEILING FANS/SHOP LIGHTS"), (44, "INTERIOR LIGHTING"),
+        (45, "APPLICATORS"), (46, "INTERIOR PAINT"), (47, "EXTERIOR PAINT/STAIN"), (50, "WIRING DEVICES"),
+        (51, "OUTDOOR LIGHTING"), (52, "EXT CORD/WORKLIGHT/SURGE"), (54, "PLANTERS"), (55, "SOILS AND AMENDMENTS"),
+        (56, "BBQ GRILL"), (57, "PATIO FURNITURE"),
+    ]
+
+    /// An invented map for the sample store, drawn the way a store's site draws its own: a
+    /// rack for each aisle, with its number and what it holds.
+    static func sampleMap(for store: Store) -> StoreFloorMap {
+        let perRow = 10
+        var shapes = ""
+        for (index, aisle) in sampleAisles.enumerated() {
+            let x = 24 + (index % perRow) * 40, y = 34 + (index / perRow) * 172
+            shapes += """
+            <g class="aisle aisle-\(aisle.number)" style="fill: rgb(249, 249, 249); stroke: rgb(204, 204, 204); stroke-width: 0.5;">\
+            <rect class="rack" x="\(x)" y="\(y)" width="9" height="140"></rect>\
+            <text class="aisle-number" x="\(x)" y="\(y - 5)" style="font-size: 9px; font-family: sans-serif; fill: rgb(249, 99, 2); stroke: none;">\(aisle.number)</text>\
+            <text class="aisle-name" x="\(x + 13)" y="\(y + 2)" transform="rotate(90,\(x + 13),\(y + 2))" style="font-size: 6px; font-family: sans-serif; fill: rgb(119, 119, 119); stroke: none;">\(aisle.name)</text>\
+            </g>
+            """
+        }
+        let rows = (sampleAisles.count + perRow - 1) / perRow
+        return StoreFloorMap(
+            storeNumber: store.number ?? "",
+            aisles: sampleAisles.map { StoreFloorMap.Aisle(number: String($0.number), names: [$0.name]) },
+            readAt: Date.now.addingTimeInterval(-3 * 86_400),
+            drawing: StoreFloorMap.Drawing(
+                view: [0, 0, Double(24 + perRow * 40), Double(34 + rows * 172)], spin: "",
+                base: "stroke: rgb(204, 204, 204); stroke-width: 1; fill: none;", css: "", shapes: shapes
+            )
+        )
     }
 }
